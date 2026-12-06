@@ -1,5 +1,14 @@
 $kind: collection
-name: AppLogix Search
+name: Email Marketing CMS
 description: Local formula preview contract checks.
 variables:
   base_url: 'http://127.0.0.1:4002/api'
+scripts:
+  - type: http:beforeRequest
+    language: text/javascript
+    code: |-
+      pm.request.headers.upsert({key: "X-Finder-Request", value: "1"});
+      const session = pm.environment.get("finder_session_cookie");
+      if (session && !pm.request.url.toString().endsWith("/auth/me")) {
+        pm.request.headers.upsert({key: "Cookie", value: session});
+      }

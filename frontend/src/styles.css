@@ -8,9 +8,8 @@ body { min-width: 320px; }
 .sidebar-inner { display: flex; flex-direction: column; height: 100%; padding: 22px 15px 18px; }
 .MuiDrawer-paper { border-right: 1px solid #e8ebf2 !important; background: #fff !important; }
 .brand { display: flex; align-items: center; gap: 11px; padding: 3px 8px 34px; }
-.brand-mark { width: 40px; height: 40px; color: #fff; background: #5146e5; border-radius: 12px; display: grid; place-items: center; }
+.brand-mark { width: 40px; height: 40px; flex-shrink: 0; color: #fff; background: #5146e5; border-radius: 12px; display: grid; place-items: center; }
 .brand-name { font-size: 17px !important; font-weight: 750 !important; line-height: 1.15 !important; color: #192238; }
-.brand-caption { font-size: 9px !important; letter-spacing: .14em !important; color: #8a93a7; font-weight: 700 !important; margin-top: 4px !important; }
 .nav-section { padding: 0 12px 10px; font-size: 10px !important; color: #9ba3b4; font-weight: 700 !important; letter-spacing: .12em !important; }
 .nav-list { display: grid; gap: 5px; }
 .nav-item { min-height: 44px; margin: 0 0 2px; border-radius: 9px !important; color: #68738a !important; }

@@ -4,27 +4,58 @@ import { app } from '../src/app.js';
 import { databaseType } from '../src/services/store.js';
 import { config } from '../src/config.js';
 
+import { testAdmin } from '../authTestSupport.js';
+
 let server;
+let request;
 let baseUrl;
 
 before(async () => {
   server = app.listen(0);
   await new Promise(resolve => server.once('listening', resolve));
   baseUrl = `http://127.0.0.1:${server.address().port}/api`;
+  request = await testAdmin(baseUrl);
 });
 
 after(async () => {
   await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
 });
 
+test('only Super Admin can create a user and sign-out revokes access', async () => {
+  assert.equal((await fetch(baseUrl + '/emails')).status, 401);
+  const headers = { 'Content-Type': 'application/json', 'X-Finder-Request': '1' };
+  const body = JSON.stringify({ email: 'new.operator@example.test', password: 'test-only-password-42' });
+  assert.equal((await request(baseUrl + '/auth/users', { method: 'POST', headers, body })).status, 201);
+  const uppercase = JSON.stringify({ email: 'NEW.OPERATOR@EXAMPLE.TEST', password: 'test-only-password-42' });
+  assert.equal((await request(baseUrl + '/auth/users', { method: 'POST', headers, body: uppercase })).status, 409);
+  const signedIn = await fetch(baseUrl + '/auth/login', { method: 'POST', headers, body: uppercase });
+  assert.equal(signedIn.status, 200);
+  const session = signedIn.headers.get('set-cookie');
+  assert.match(session, /HttpOnly/i);
+  assert.match(session, /Max-Age=43200/i);
+  const temporarySession = await fetch(baseUrl + '/auth/login', {
+    method: 'POST', headers, body: JSON.stringify({ ...JSON.parse(body), rememberMe: false })
+  });
+  assert.equal(temporarySession.status, 200);
+  assert.doesNotMatch(temporarySession.headers.get('set-cookie'), /Max-Age|Expires/i);
+  const userHeaders = { ...headers, cookie: session.split(';')[0] };
+  const identity = await fetch(baseUrl + '/auth/me', { headers: userHeaders });
+  assert.equal(identity.status, 200);
+  assert.deepEqual((await identity.json()).data, { email: 'new.operator@example.test', role: 'user' });
+  assert.equal((await fetch(baseUrl + '/auth/users', { headers: userHeaders })).status, 403);
+  assert.equal((await fetch(baseUrl + '/auth/users', { method: 'POST', headers: userHeaders, body })).status, 403);
+  assert.equal((await fetch(baseUrl + '/auth/logout', { method: 'POST', headers: userHeaders })).status, 200);
+  assert.equal((await fetch(baseUrl + '/auth/me', { headers: userHeaders })).status, 401);
+});
+
 test('API returns a structured 404 for unknown routes', async () => {
-  const response = await fetch(`${baseUrl}/not-a-route`);
+  const response = await request(`${baseUrl}/not-a-route`);
   assert.equal(response.status, 404);
   assert.deepEqual(await response.json(), { success: false, error: { message: 'Route not found' } });
 });
 
 test('search start validates input before creating a persisted job', async () => {
-  const response = await fetch(`${baseUrl}/search/start`, {
+  const response = await request(`${baseUrl}/search/start`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ category: '', country: 'USA', targetEmails: 1001 })
@@ -42,7 +73,7 @@ test('formula preview validates and generates a plan without using the database 
     '"logistics" "Mumbai" ("info@" OR "contact@")',
     '"logistics" "Mumbai" inurl:contact'
   ]) {
-    const response = await fetch(`${baseUrl}/search/preview`, {
+    const response = await request(`${baseUrl}/search/preview`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ mode: 'formula', formula })
     });
@@ -51,7 +82,7 @@ test('formula preview validates and generates a plan without using the database 
     assert.ok(data.queries.some(item => /Mumbai/.test(item.providerQuery)));
     assert.ok(data.strategies.contact);
   }
-  const response = await fetch(`${baseUrl}/search/preview`, {
+  const response = await request(`${baseUrl}/search/preview`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ mode: 'formula', formula: 'logistics (contact OR' })
   });
@@ -60,13 +91,13 @@ test('formula preview validates and generates a plan without using the database 
 });
 
 test('email filters reject unknown email types before accessing the database', async () => {
-  const response = await fetch(`${baseUrl}/emails?emailType=unrestricted`);
+  const response = await request(`${baseUrl}/emails?emailType=unrestricted`);
   assert.equal(response.status, 400);
   assert.equal((await response.json()).error.message, 'Invalid email type filter');
 });
 
 test('the test-query route resolves specific website formulas without external requests', async () => {
-  const response = await fetch(`${baseUrl}/search/test-query`, {
+  const response = await request(`${baseUrl}/search/test-query`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ mode: 'formula', formula: 'site:[harbour-freight.com] inurl:contact "info@"' })
   });
@@ -79,7 +110,7 @@ test('the test-query route resolves specific website formulas without external r
 test('selected website input normalizes business links and rejects Google result URLs', async () => {
   const query = 'Logistics companies in Moscow';
   async function testWebsites(websiteUrls) {
-    return fetch(`${baseUrl}/search/test-query`, {
+    return request(`${baseUrl}/search/test-query`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ mode: 'websites', query, websiteUrls })
     });
@@ -102,7 +133,7 @@ test('the Google tab plans an automatic Google query and checks credentials befo
   const query = '"freight forwarder" Moscow';
   const payload = { method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ mode: 'google', query, targetEmails: 100 }) };
-  const response = await fetch(`${baseUrl}/search/preview`, payload);
+  const response = await request(`${baseUrl}/search/preview`, payload);
   const { data } = await response.json();
   assert.equal(response.status, 200);
   assert.equal(data.provider, 'google');
@@ -110,7 +141,7 @@ test('the Google tab plans an automatic Google query and checks credentials befo
   const original = config.googleSearchApiKey;
   config.googleSearchApiKey = '';
   try {
-    const start = await fetch(`${baseUrl}/search/start`, payload);
+    const start = await request(`${baseUrl}/search/start`, payload);
     assert.equal(start.status, 502);
     const { error } = await start.json();
     assert.equal(error.code, 'PROVIDER_AUTH');
@@ -121,7 +152,7 @@ test('the Google tab plans an automatic Google query and checks credentials befo
 });
 
 test('database-dependent routes report an unavailable database as a service error', async () => {
-  const response = await fetch(`${baseUrl}/dashboard/stats`);
+  const response = await request(`${baseUrl}/dashboard/stats`);
   assert.equal(response.status, 503);
   const body = await response.json();
   assert.equal(body.success, false);

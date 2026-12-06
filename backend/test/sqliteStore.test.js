@@ -82,3 +82,20 @@ test('category filters and exports include emails discovered by multiple searche
   store.removeJob(fintechRepeat._id);
   assert.deepEqual(store.exportEmails({ category: 'Fintech' }), [shared.email]);
 });
+
+test('job results keep the area where each source website was discovered', t => {
+  const store = createSqliteStore(DatabaseSync, ':memory:');
+  t.after(() => store.close());
+  const start = { country: 'India', state: 'Uttar Pradesh', city: 'Ghaziabad' };
+  const expanded = { country: 'India', state: 'Haryana', city: 'Faridabad' };
+  const first = store.createJob({ category: 'Logistics', ...start });
+  const second = store.createJob({ category: 'Logistics', ...start });
+  const email = { email: 'contact@company.test', normalizedEmail: 'contact@company.test', category: 'Logistics',
+    emailType: 'business', sourceUrl: 'https://company.test/contact' };
+  store.saveEmail({ ...email, ...start }, first._id);
+  store.saveEmail({ ...email, ...expanded }, second._id);
+  const list = searchJobId => store.listEmails({ page: 1, limit: 10, searchJobId, forJob: true }).emails;
+  assert.deepEqual(list(first._id)[0].searchLocation, start);
+  assert.deepEqual(list(second._id)[0].searchLocation, expanded);
+  assert.equal(store.listEmails({ page: 1, limit: 10 }).total, 1);
+});

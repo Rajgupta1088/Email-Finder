@@ -29,6 +29,9 @@ services:
     restart: unless-stopped
     environment:
       NODE_ENV: production
+      SUPER_ADMIN_PASSWORD: ${SUPER_ADMIN_PASSWORD:-}
+      SUPER_ADMIN_EMAIL: ${SUPER_ADMIN_EMAIL:-admin@emailmarketing.test}
+      AUTH_SECURE_COOKIE: ${AUTH_SECURE_COOKIE:-false}
       PORT: 4000
       CLIENT_ORIGIN: ${DOCKER_CLIENT_ORIGIN:-http://localhost:3000}
       MONGO_URI: mongodb://mongo:27017/email_finder

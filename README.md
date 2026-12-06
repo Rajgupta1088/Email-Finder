@@ -1,4 +1,4 @@
-# AppLogix AI Email Finder
+# Email Marketing CMS
 
 A self-hosted application for finding business contacts published on public pages. Category and Formula Search generate provider queries and scan permitted home, contact, about, services, directory and business profile pages, plus text-based PDFs. The app stores searches and results in a local SQLite file or a configured MongoDB database.
 
@@ -24,6 +24,16 @@ The local verifier checks the address syntax, resolves the domain’s mail routi
 - Internet access for website discovery and crawling.
 
 ## Local setup
+
+### Sign-in and user accounts
+
+The default Super Admin login email is `admin@emailmarketing.test`. Set `SUPER_ADMIN_EMAIL` before first startup or before migrating a username-only Super Admin to choose a different address. Set `SUPER_ADMIN_PASSWORD` before first startup to supply a password of at least 12 characters. Otherwise, the generated password is written to `.data/super-admin-credentials.txt` by default, alongside the configured SQLite data path. Keep this file private. Existing accounts keep their passwords.
+
+Sign in and open **User Management** to create accounts using email addresses. Existing accounts that already used an email as their username can sign in with that email. For older accounts with a plain username, use **Set login email** to enable email sign-in with the existing password. User accounts share the Finder workspace. Only Super Admin can manage user accounts. For HTTPS deployments set `AUTH_SECURE_COOKIE=true`.
+
+For Docker, set `SUPER_ADMIN_PASSWORD` in the local `.env` before starting Compose so the initial password is available outside the container.
+
+API clients sign in with `POST /api/auth/login`, sending `email` and `password` as JSON. Email matching is case-insensitive. Preserve the session cookie and include `X-Finder-Request: 1` on write requests. `GET /api/auth/me` shows the current account and `POST /api/auth/logout` revokes the active session.
 
 After `npm install` on a fresh checkout, start the frontend and API with:
 
@@ -111,18 +121,20 @@ All responses use `{ "success": boolean, "data": ... }` on success and `{ "succe
 {
   "category": "Home Care Agencies",
   "country": "USA",
+  "state": "Illinois",
   "city": "Belleville",
   "targetEmails": 100,
   "targetBasis": "published",
   "webResearch": true,
   "scanAll": true,
+  "expandLocations": true,
   "emailType": "business"
 }
 ```
 
 Category Search accepts any integer `targetEmails` from 1 to 1000. The other search modes accept `50`, `100`, `250`, `500`, or `1000`. Allowed `emailType` values are `all`, `gmail`, and `business` (default in Category Search). The start endpoint returns HTTP 202 and the created job. Category requests can set `targetBasis` to `published` to count distinct published addresses. API requests default to `verified` when the field is omitted. `scanAll: true` continues through available results after reaching the target, within configured search and crawl limits.
 
-The Finder opens in **Auto Finder**. Enter the category, country, city and target, then click **Start bot**. With `webResearch: true` the bot searches the web using variations for company websites, contact pages, local branches, and related industry terms. It also uses applicable places and industry directories. **Scan all available results** is on by default. Turn it off to stop at the target. Completed and partial jobs with saved addresses offer **Download found emails CSV**. Source URLs and verification details are available in the results view.
+The Finder opens in **Auto Finder**. Enter the category, country, optional state and city, and target, then click **Start bot**. With `webResearch: true` the bot searches the web using variations for company websites, contact pages, local branches, and related industry terms. It also uses applicable places and industry directories. **Expand to more cities and states if needed** (`expandLocations: true`) starts with the requested location and moves to nearby cities in the same state before trying other states in the same country. A search can try up to five additional cities within its overall query, request, crawl, and time budgets. **Scan all available results** continues scanning the current location up to its limits. Completed and partial jobs with saved addresses offer **Download found emails CSV**. Result rows show the source URL, search location, and verification details.
 
 Auto Finder starts with web queries and alternates further web results with directory batches. It prioritizes first-party company sites and contact paths, checks public business contact markup, and runs mailbox checks alongside discovery when the target counts published addresses.
 
@@ -154,6 +166,7 @@ Supported formula operators include `site:`, `-site:`, `inurl:`, `intitle:`, `in
 
 ### Search jobs and job results
 
+- `GET /api/search/locations?country=India&state=Uttar%20Pradesh` returns state and city suggestions. Cities come from the GeoNames extract already supplied by `all-the-cities`. State names come from the [GeoNames administrative divisions list](https://download.geonames.org/export/dump/admin1CodesASCII.txt), distributed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The local copy keeps the code and name columns.
 - `GET /api/search?page=1&limit=20&status=completed&search=dental`
 - `GET /api/search/:id`
 - `GET /api/search/:id/emails?page=1&limit=100&search=contact&emailType=business`

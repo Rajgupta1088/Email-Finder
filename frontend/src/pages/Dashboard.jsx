@@ -82,7 +82,7 @@ export default function Dashboard() {
           <Card className="welcome-card"><CardContent>
             <Box className="welcome-spark"><SearchRoundedIcon /></Box>
             <Typography variant="h6" fontWeight={700}>Start finding emails</Typography>
-            <Typography color="text.secondary" variant="body2" sx={{ mt: 1, mb: 2.5 }}>Enter a business category and location. AppLogix searches configured public engines and scans accessible contact pages.</Typography>
+            <Typography color="text.secondary" variant="body2" sx={{ mt: 1, mb: 2.5 }}>Enter a business category and location to discover email addresses on public company pages.</Typography>
             <Button component={Link} to="/finder" fullWidth variant="contained">Create a search</Button>
           </CardContent></Card>
         </Grid>

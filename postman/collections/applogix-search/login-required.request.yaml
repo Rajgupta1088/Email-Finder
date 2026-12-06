@@ -1,0 +1,13 @@
+$kind: http-request
+name: Workspace requires sign-in
+order: 13000
+url: '{{base_url}}/auth/me'
+method: GET
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("An unauthenticated session is rejected", function () {
+        pm.response.to.have.status(401);
+        pm.expect(pm.response.json().success).to.equal(false);
+      });

@@ -10,6 +10,7 @@ import { fintechDirectorySupports, findFintechWebsites } from './fintechDirector
 import { findOvertureWebsites, overtureLocation } from './overtureSearch.js';
 import { createSearchTransport, SearchProviderError } from './searchProviders.js';
 import { logger } from '../utils/logger.js';
+import { planSearchLocations } from './searchLocations.js';
 
 const braveEndpoint = 'https://api.search.brave.com/res/v1/web/search';
 
@@ -96,7 +97,7 @@ function makePlan(input, formula, settings) {
   const directories = [];
   if ((settings.searchProvider === 'wikidata' || input.webResearch) && (!input.strategies?.length || input.strategies.includes('directory')) &&
       freightDirectorySupports(input)) {
-    const query = `FIATA member directory · ${[input.city, input.country].filter(Boolean).join(', ')}`;
+    const query = `FIATA member directory · ${[input.city, input.state, input.country].filter(Boolean).join(', ')}`;
     directories.unshift({ strategy: 'directory', query, providerQuery: query, directory: true });
   }
   if (input.mode === 'category' && (!input.strategies?.length || input.strategies.includes('directory')) && fintechDirectorySupports(input)) {
@@ -107,7 +108,7 @@ function makePlan(input, formula, settings) {
       (!input.strategies?.length || input.strategies.includes('directory'))) {
     const location = overtureLocation(input);
     if (location) {
-      const query = `Overture Places · ${[input.category, input.city, input.country].join(', ')}`;
+      const query = `Overture Places · ${[input.category, input.city, input.state, input.country].filter(Boolean).join(', ')}`;
       directories.unshift({ strategy: 'directory', query, providerQuery: query, directory: true, source: 'overture' });
     } else {
       plan.warnings.push('The city and country could not be matched for Overture Places. Other configured sources will be used.');
@@ -123,7 +124,30 @@ function makePlan(input, formula, settings) {
   return plan;
 }
 
-export const previewSearch = (input, formula) => makePlan(input, formula, searchSettings(input, config));
+function geographicPlan(input, formula, settings) {
+  if (input.mode !== 'category' || (!input.state && !input.expandLocations)) return makePlan(input, formula, settings);
+  const extraLocations = input.expandLocations ? Math.min(5, Math.floor(settings.searchMaxQueries / 2)) : 0;
+  const locations = planSearchLocations(input, extraLocations);
+  const initialBudget = Math.max(1, settings.searchMaxQueries - (locations.length - 1) * 2);
+  const plans = locations.map((location, index) => {
+    const plan = makePlan({ ...input, ...location }, formula, settings);
+    let queries = plan.queries;
+    if (index) {
+      const web = queries.find(item => !item.directory);
+      const directory = queries.find(item => item.source === 'overture') || queries.find(item => item.directory);
+      const preferred = [web, directory].filter(Boolean);
+      queries = [...preferred, ...queries.filter(item => !preferred.includes(item))];
+    }
+    const budget = index ? Math.min(2, settings.searchMaxQueries - initialBudget - 2 * (index - 1)) : initialBudget;
+    return { ...plan, location, queries: queries.slice(0, budget).map(item => ({ ...item, location })) };
+  });
+  const initial = plans[0];
+  const warnings = [...new Set(plans.flatMap(plan => plan.warnings))];
+  if (input.expandLocations && locations.length === 1) warnings.push('Automatic expansion found no additional cities within the country and search budget.');
+  return { ...initial, warnings, locations, queries: plans.flatMap(plan => plan.queries) };
+}
+
+export const previewSearch = (input, formula) => geographicPlan(input, formula, searchSettings(input, config));
 
 export function requireSearchConfiguration(plan) {
   if (plan.provider === 'google' && plan.queries.some(query => !query.directUrl) &&
@@ -154,7 +178,8 @@ export async function testSearch(input, formula, {
   settings = config, lookupOverture = findOvertureWebsites, lookupFintech = findFintechWebsites, ...runtime
 } = {}) {
   settings = searchSettings(input, settings);
-  const plan = makePlan(input, formula, settings);
+  const plan = geographicPlan(input, formula, settings);
+  const initialInput = plan.locations ? { ...input, ...plan.locations[0] } : input;
   if (plan.unsupported) throw new SearchProviderError('UNSUPPORTED_QUERY', plan.unsupported);
   const warnings = [...plan.warnings];
   const primaryDirectory = input.webResearch && !plan.queries[0]?.directory ? undefined :
@@ -163,7 +188,7 @@ export async function testSearch(input, formula, {
     try {
       const timeout = AbortSignal.timeout(primaryDirectory.source === 'overture' ? settings.overtureTimeoutMs : settings.searchTimeoutMs * 2);
       const signal = runtime.signal ? AbortSignal.any([runtime.signal, timeout]) : timeout;
-      const websites = (await directoryPage(primaryDirectory, input, { settings, signal, lookupOverture, lookupFintech })).map(publicResult).filter(Boolean);
+      const websites = (await directoryPage(primaryDirectory, initialInput, { settings, signal, lookupOverture, lookupFintech })).map(publicResult).filter(Boolean);
       if (websites.length || plan.queries.length === 1) {
         return { provider: primaryDirectory.source, query: primaryDirectory, resultCount: websites.length, websites: websites.slice(0, 5), warnings };
       }
@@ -186,7 +211,7 @@ export async function testSearch(input, formula, {
   }
   providerConfiguration(settings);
   const get = createSearchTransport(settings, { signal: AbortSignal.timeout(settings.searchTimeoutMs * 2), ...runtime });
-  const page = query.directory ? { websites: await directoryPage(query, input, { settings, signal: runtime.signal, lookupOverture, lookupFintech }) } :
+  const page = query.directory ? { websites: await directoryPage(query, initialInput, { settings, signal: runtime.signal, lookupOverture, lookupFintech }) } :
     await searchPage(query.providerQuery, 0, null, get, settings);
   return { provider: settings.searchProvider, query, resultCount: page.resultCount ?? page.websites.length,
     websites: page.websites.slice(0, 5).map(item => publicResult(item)).filter(Boolean),
@@ -201,10 +226,11 @@ function publicResult(item) {
 }
 
 export async function* searchWebsiteBatches(input, formula, {
-  settings = config, event = async () => {}, lookupOverture = findOvertureWebsites, lookupFintech = findFintechWebsites, ...runtime
+  settings = config, event = async () => {}, lookupOverture = findOvertureWebsites, lookupFintech = findFintechWebsites,
+  targetReached = () => false, ...runtime
 } = {}) {
   settings = searchSettings(input, settings);
-  const plan = makePlan(input, formula, settings);
+  const plan = geographicPlan(input, formula, settings);
   await event({ type: 'plan', ...plan });
   if (plan.unsupported) throw new SearchProviderError('UNSUPPORTED_QUERY', plan.unsupported);
   if (input.mode === 'websites') {
@@ -226,10 +252,23 @@ export async function* searchWebsiteBatches(input, formula, {
   let announcedWikidata = false;
   let pageLimitHit = false;
   const remainingDirectoryBatches = [];
+  let currentLocation;
 
   for (const item of plan.queries) {
     if (runtime.signal?.aborted) break;
+    if (item.location && item.location !== currentLocation) {
+      while (remainingDirectoryBatches.length && !runtime.signal?.aborted) yield remainingDirectoryBatches.shift();
+      if (runtime.signal?.aborted || (currentLocation && targetReached())) break;
+      const expanded = Boolean(currentLocation);
+      currentLocation = item.location;
+      await event({ type: 'location', location: currentLocation, expanded });
+    }
     if (providerError && !item.directory) continue;
+    const locationInput = currentLocation ? { ...input, ...currentLocation } : input;
+    const websiteResult = item => {
+      const website = publicResult(item);
+      return website && (currentLocation ? { ...website, location: currentLocation } : website);
+    };
     await event({ type: 'query', item });
     let finished = false;
     try {
@@ -239,8 +278,8 @@ export async function* searchWebsiteBatches(input, formula, {
         finished = true;
         yield [publicResult({ url: item.directUrl })];
       } else if (item.directory) {
-        const websites = (await directoryPage(item, input, { settings, signal: runtime.signal, lookupOverture, lookupFintech }))
-          .map(publicResult).filter(Boolean);
+        const websites = (await directoryPage(item, locationInput, { settings, signal: runtime.signal, lookupOverture, lookupFintech }))
+          .map(websiteResult).filter(Boolean);
         directoryCompleted ||= websites.length > 0 || item.source === 'overture';
         if (item.source === 'overture') {
           if (!websites.length) await event({ type: 'warning', message: 'Overture Places found no company websites matching this category and city.' });
@@ -267,7 +306,7 @@ export async function* searchWebsiteBatches(input, formula, {
         let cursor = null;
         for (let index = 0; index < pageLimit; index += 1) {
           const page = await searchPage(item.providerQuery, index, cursor, get, settings);
-          const websites = page.websites.map(publicResult).filter(Boolean);
+          const websites = page.websites.map(websiteResult).filter(Boolean);
           const signature = page.signature ?? [...new Set(websites.map(website => website.url))].sort().join('\n');
           if (settings.searchProvider !== 'google' && signature && signatures.has(signature)) break;
           if (signature) signatures.add(signature);

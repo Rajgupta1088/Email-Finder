@@ -7,8 +7,8 @@ import { isEmailDomain } from './searchFormula.js';
 const membershipPage = 'https://faceofindia.org/membership/';
 const fintechCategory = /^(?:fin[ -]?tech|financial technology)(?:\s+(?:companies|startups|firms|providers|services))?$/i;
 
-export function fintechDirectorySupports({ category = '', country = '', city = '' }) {
-  return !city.trim() && countryCode(country.trim()) === 'in' && fintechCategory.test(category.trim());
+export function fintechDirectorySupports({ category = '', country = '', city = '', state = '' }) {
+  return !city.trim() && !state.trim() && countryCode(country.trim()) === 'in' && fintechCategory.test(category.trim());
 }
 
 function websiteColumn(html) {

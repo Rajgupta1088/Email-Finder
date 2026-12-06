@@ -97,6 +97,7 @@ function replaceableTerm(ast) {
 export function buildSearchPlan(input, formula, { provider = config.searchProvider, maxQueries = config.searchMaxQueries } = {}) {
   const category = input.category?.trim() || '';
   const city = input.city || formula?.city || '';
+  const state = input.state?.trim() || '';
   const country = input.country?.trim() || formula?.country || '';
   const code = countryCode(country);
   const domains = [...new Set([...(input.emailDomains || []), ...(formula?.emailDomains || []),
@@ -106,7 +107,7 @@ export function buildSearchPlan(input, formula, { provider = config.searchProvid
   const items = new Map();
   const rootOr = formula?.ast.kind === 'or' && !formula.ast.implicitDomains;
   const wrap = value => rootOr && value ? `(${value})` : value;
-  const extraLocation = [city && !formula?.city ? city : '', country.toLowerCase() !== formula?.country?.toLowerCase() ? country : '']
+  const extraLocation = [city && !formula?.city ? city : '', state, country.toLowerCase() !== formula?.country?.toLowerCase() ? country : '']
     .filter(Boolean).map(quote).join(' ');
   const normalized = formula ? render(formula.ast, 'canonical', new Set()) : quote(category);
   const expression = formula ? render(formula.ast, provider, local) : normalized;
@@ -118,7 +119,7 @@ export function buildSearchPlan(input, formula, { provider = config.searchProvid
 
   function add(strategy, terms, suffix = '') {
     if (!enabled.has(strategy) || !terms || unsupported) return;
-    const query = semanticSearch ? `${terms} in ${[city, country].filter(Boolean).join(', ')}, ${suffix}` :
+    const query = semanticSearch ? `${terms} in ${[...new Set([city, state, country].filter(Boolean))].join(', ')}, ${suffix}` :
       [wrap(terms), extraLocation, suffix].filter(Boolean).join(' ');
     if (provider === 'searxng' && /(?:^|\s)[!:]\S/u.test(query)) return;
     const providerQuery = provider === 'wikidata' ? `(${query}) haswbstatement:P856` : query;

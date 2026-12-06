@@ -6,6 +6,7 @@ import { createSqliteStore } from './sqliteStore.js';
 import { describeSearchJob } from './jobStatus.js';
 import { verificationProvider } from './emailVerification.js';
 import { emailCategoryKey, uniqueEmailCategories } from './emailCategories.js';
+import { searchLocationOf } from './searchLocations.js';
 
 const escapeRegex = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const visibleJobs = { removedAt: null };
@@ -89,7 +90,7 @@ const mongoStore = {
     if (status === 'partial') conditions.push({ $or: [{ status }, { status: 'completed', $expr: belowTarget }] });
     else if (status === 'completed') conditions.push({ status, $expr: { $not: [belowTarget] } });
     else if (status) conditions.push({ status });
-    if (search) conditions.push({ $or: ['category', 'country', 'city', 'query'].map(key => ({ [key]: { $regex: escapeRegex(search), $options: 'i' } })) });
+    if (search) conditions.push({ $or: ['category', 'country', 'state', 'city', 'query'].map(key => ({ [key]: { $regex: escapeRegex(search), $options: 'i' } })) });
     const filter = conditions.length ? { ...visibleJobs, $and: conditions } : visibleJobs;
     const [jobs, total] = await Promise.all([
       SearchJob.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
@@ -110,7 +111,7 @@ const mongoStore = {
     const reference = { sourceUrl, searchJobId };
     await Email.updateOne(
       { ...filter, sourceReferences: { $not: { $elemMatch: reference } } },
-      { $push: { sourceReferences: { ...reference, discoveredAt: new Date() } } }
+      { $push: { sourceReferences: { ...reference, searchLocation: searchLocationOf(email), discoveredAt: new Date() } } }
     );
   },
   async listEmailCategories() {
@@ -120,25 +121,27 @@ const mongoStore = {
   },
   async listEmails({ page, limit, forJob = false, ...options }) {
     const filter = await emailFilter(options);
-    const fields = `email normalizedEmail emailType sourceUrl discoveredAt verification category searchJobIds searchJobId${options.searchJobId || options.category ? ' sourceReferences' : ''}`;
+    const fields = `email normalizedEmail emailType sourceUrl discoveredAt verification category country state city searchJobIds searchJobId${options.searchJobId || options.category ? ' sourceReferences' : ''}`;
     const [emails, total] = await Promise.all([
-      Email.find(filter).select(forJob ? fields : `${fields} country city`)
+      Email.find(filter).select(fields)
         .sort(forJob ? { normalizedEmail: 1 } : { discoveredAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
       Email.countDocuments(filter)
     ]);
     const jobIds = options.searchJobId ? [options.searchJobId] : emails.flatMap(email => [email.searchJobId, ...(email.searchJobIds || [])]).filter(Boolean);
-    const jobs = jobIds.length ? await SearchJob.find({ _id: { $in: [...new Set(jobIds.map(String))] } }).select('category').lean() : [];
-    const categories = new Map(jobs.map(job => [String(job._id), job.category]));
+    const jobs = jobIds.length ? await SearchJob.find({ _id: { $in: [...new Set(jobIds.map(String))] } }).select('category country state city').lean() : [];
+    const jobDetails = new Map(jobs.map(job => [String(job._id), job]));
     const categoryKey = emailCategoryKey(options.category);
     return {
-      emails: emails.map(({ sourceReferences = [], verification, searchJobId, searchJobIds, category, ...email }) => {
-        const memberships = uniqueEmailCategories([category, ...[searchJobId, ...(searchJobIds || [])].map(id => categories.get(String(id)))]);
-        email.categories = options.searchJobId ? uniqueEmailCategories([categories.get(String(options.searchJobId)) || category]) : memberships;
+      emails: emails.map(({ sourceReferences = [], verification, searchJobId, searchJobIds, category, country, state, city, ...email }) => {
+        const memberships = uniqueEmailCategories([category, ...[searchJobId, ...(searchJobIds || [])].map(id => jobDetails.get(String(id))?.category)]);
+        const scopedJob = jobDetails.get(String(options.searchJobId));
+        email.categories = options.searchJobId ? uniqueEmailCategories([scopedJob?.category || category]) : memberships;
         const source = sourceReferences.find(reference => options.searchJobId ? String(reference.searchJobId) === String(options.searchJobId) :
-          categoryKey && emailCategoryKey(categories.get(String(reference.searchJobId))) === categoryKey);
+          categoryKey && emailCategoryKey(jobDetails.get(String(reference.searchJobId))?.category) === categoryKey);
         if (source) email.sourceUrl = source.sourceUrl;
+        email.searchLocation = source?.searchLocation || searchLocationOf(jobDetails.get(String(source?.searchJobId)) || scopedJob || { country, state, city });
         if (verification?.provider === verificationProvider) email.verification = verification;
-        return forJob ? email : { ...email, category, searchJobIds };
+        return forJob ? email : { ...email, category, country, state, city, searchJobIds };
       }),
       total
     };

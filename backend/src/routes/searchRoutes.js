@@ -8,6 +8,7 @@ import { isEmailDomain, normalizeDomain, parseSearchFormula } from '../services/
 import { previewSearch, requireSearchConfiguration, testSearch } from '../services/searchService.js';
 import { SearchProviderError } from '../services/searchProviders.js';
 import { strategyLabels } from '../services/searchPlan.js';
+import { searchLocationOptions } from '../services/searchLocations.js';
 
 const router = Router();
 const validEmailType = value => !value || ['gmail', 'business'].includes(String(value));
@@ -21,11 +22,13 @@ const categorySchema = z.object({
   mode: z.literal('category'),
   category: z.string().trim().min(2).max(100),
   country: z.string().trim().min(2).max(80),
+  state: z.string().trim().max(120).optional(),
   city: z.string().trim().max(100).optional().default(''),
   targetEmails: categoryTarget,
   targetBasis: z.enum(['verified', 'published']).optional(),
   webResearch: z.boolean().optional(),
   scanAll: z.boolean().optional(),
+  expandLocations: z.boolean().optional(),
   emailType: z.enum(['all', 'gmail', 'business']).default('business'),
   ...discoveryOptions
 });
@@ -85,10 +88,20 @@ function parseCriteria(body, defaultTarget) {
   const country = input.country || formula?.country || '';
   const city = formula?.city || input.city;
   const category = formula?.category || input.category;
-  const query = formula?.query || [category, city, country].filter(Boolean).join(', ');
-  return { formula, criteria: { mode, country, targetEmails, strategies, emailDomains, city, category, query,
-    emailType: formula ? 'all' : input.emailType, targetBasis: input.targetBasis, webResearch: input.webResearch, scanAll: input.scanAll } };
+  const query = formula?.query || [category, city, input.state, country].filter(Boolean).join(', ');
+  return { formula, criteria: { mode, country, state: input.state, targetEmails, strategies, emailDomains, city, category, query,
+    emailType: formula ? 'all' : input.emailType, targetBasis: input.targetBasis, webResearch: input.webResearch,
+    scanAll: input.scanAll, expandLocations: input.expandLocations } };
 }
+
+router.get('/locations', (req, res, next) => {
+  try {
+    const { country, state } = z.object({ country: z.string().trim().max(80), state: z.string().trim().max(120).optional() }).parse(req.query);
+    res.json({ success: true, data: searchLocationOptions(country, state) });
+  } catch (error) {
+    next(error);
+  }
+});
 
 router.post('/preview', (req, res, next) => {
   try {

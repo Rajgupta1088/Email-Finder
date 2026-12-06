@@ -4,6 +4,7 @@ import { dirname } from 'node:path';
 import { describeSearchJob } from './jobStatus.js';
 import { verificationProvider } from './emailVerification.js';
 import { emailCategoryKey, uniqueEmailCategories } from './emailCategories.js';
+import { searchLocationOf } from './searchLocations.js';
 
 export function createSqliteStore(DatabaseSync, file) {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
@@ -19,7 +20,7 @@ export function createSqliteStore(DatabaseSync, file) {
     );
     CREATE TABLE IF NOT EXISTS sources (
       email_id TEXT NOT NULL REFERENCES emails(id) ON DELETE CASCADE,
-      job_id TEXT NOT NULL REFERENCES jobs(id), url TEXT NOT NULL,
+      job_id TEXT NOT NULL REFERENCES jobs(id), url TEXT NOT NULL, location TEXT,
       PRIMARY KEY (email_id, job_id, url)
     );
     CREATE INDEX IF NOT EXISTS jobs_created_at ON jobs(created_at);
@@ -46,6 +47,11 @@ export function createSqliteStore(DatabaseSync, file) {
       throw error;
     }
   }
+
+  const hasSourceLocation = () => db.prepare('PRAGMA table_info(sources)').all().some(column => column.name === 'location');
+  if (!hasSourceLocation()) transaction(() => {
+    if (!hasSourceLocation()) db.exec('ALTER TABLE sources ADD COLUMN location TEXT');
+  });
 
   const savedCategory = "trim(coalesce(json_extract(emails.document, '$.category'), ''))";
   const jobCategory = "trim(coalesce(json_extract(jobs.document, '$.category'), ''))";
@@ -115,9 +121,10 @@ export function createSqliteStore(DatabaseSync, file) {
       const where = `WHERE ${visibleJobs} AND (? = '' OR (${statusExpression}) = ?) AND
         (? = '' OR instr(fold_case(json_extract(document, '$.category')), ?) > 0
          OR instr(fold_case(json_extract(document, '$.country')), ?) > 0
+         OR instr(fold_case(coalesce(json_extract(document, '$.state'), '')), ?) > 0
          OR instr(fold_case(json_extract(document, '$.city')), ?) > 0
          OR instr(fold_case(json_extract(document, '$.query')), ?) > 0)`;
-      const params = [status, status, needle, needle, needle, needle, needle];
+      const params = [status, status, needle, needle, needle, needle, needle, needle];
       const { total } = db.prepare(`SELECT count(*) AS total FROM jobs ${where}`).get(...params);
       const jobs = db.prepare(`SELECT document FROM jobs ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
         .all(...params, limit, (page - 1) * limit).map(readDocument);
@@ -130,7 +137,9 @@ export function createSqliteStore(DatabaseSync, file) {
         db.prepare('INSERT INTO emails VALUES (?, ?, ?, ?, ?) ON CONFLICT(address) DO NOTHING')
           .run(record._id, record.normalizedEmail, record.emailType, timestamp, JSON.stringify(record));
         const { id } = db.prepare('SELECT id FROM emails WHERE address = ?').get(record.normalizedEmail);
-        db.prepare('INSERT INTO sources VALUES (?, ?, ?) ON CONFLICT DO NOTHING').run(id, searchJobId, email.sourceUrl);
+        const location = searchLocationOf(email);
+        db.prepare('INSERT INTO sources(email_id, job_id, url, location) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING')
+          .run(id, searchJobId, email.sourceUrl, location ? JSON.stringify(location) : null);
       });
     },
     listEmailCategories() {
@@ -145,15 +154,18 @@ export function createSqliteStore(DatabaseSync, file) {
         .all(...params, limit, (page - 1) * limit).map(readDocument);
       const jobId = filter.searchJobId;
       const categoryKey = emailCategoryKey(filter.category);
-      const sources = db.prepare(`SELECT sources.job_id, sources.url, ${jobCategory} AS category
-        FROM sources LEFT JOIN jobs ON jobs.id = sources.job_id WHERE sources.email_id = ? ORDER BY sources.job_id, sources.url`);
+      const sources = db.prepare(`SELECT sources.job_id, sources.url, sources.location, ${jobCategory} AS category,
+        json_extract(jobs.document, '$.city') AS city, json_extract(jobs.document, '$.state') AS state,
+        json_extract(jobs.document, '$.country') AS country
+        FROM sources LEFT JOIN jobs ON jobs.id = sources.job_id WHERE sources.email_id = ? ORDER BY sources.rowid`);
       const emails = rows.map(({ _id, email, normalizedEmail, emailType, sourceUrl, discoveredAt, verification, ...context }) => {
         const memberships = sources.all(_id);
         const source = jobId ? memberships.find(entry => entry.job_id === jobId) :
           categoryKey ? memberships.find(entry => emailCategoryKey(entry.category) === categoryKey) : null;
         const categories = uniqueEmailCategories(jobId ? [source?.category || context.category] :
           [context.category, ...memberships.map(membership => membership.category)]);
-        const result = { _id, email, normalizedEmail, emailType, sourceUrl: source?.url || sourceUrl, discoveredAt, categories };
+        const searchLocation = source?.location ? JSON.parse(source.location) : searchLocationOf(source || context);
+        const result = { _id, email, normalizedEmail, emailType, sourceUrl: source?.url || sourceUrl, discoveredAt, categories, searchLocation };
         if (verification?.provider === verificationProvider) result.verification = verification;
         if (forJob) return result;
         const searchJobIds = [...new Set(memberships.map(row => row.job_id))];

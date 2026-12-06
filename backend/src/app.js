@@ -10,18 +10,22 @@ import settingsRoutes from './routes/settingsRoutes.js';
 import { config } from './config.js';
 import { logger } from './utils/logger.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
+import { authRoutes, protectWrites, requireUser } from './services/auth.js';
 
 export const app = express();
 
 app.disable('x-powered-by');
-app.use(cors({ origin: config.clientOrigin.split(',').map(origin => origin.trim()) }));
+app.use(cors({ origin: config.clientOrigin.split(',').map(origin => origin.trim()), credentials: true }));
 app.use(express.json({ limit: '32kb' }));
-app.use(pinoHttp({ logger }));
+app.use(pinoHttp({ logger, serializers: { req: req => ({ method: req.method, url: req.url }), res: res => ({ statusCode: res.statusCode }) } }));
+app.use('/api/health', healthRoutes);
+app.use('/api', protectWrites);
+app.use('/api/auth', authRoutes);
+app.use('/api', requireUser);
 app.use('/api/search', searchRoutes);
 app.use('/api/places', placesRoutes);
 app.use('/api/emails', emailRoutes);
 app.use('/api/dashboard', dashboardRoutes);
-app.use('/api/health', healthRoutes);
 app.use('/api/settings', settingsRoutes);
 app.use(notFoundHandler);
 app.use(errorHandler);

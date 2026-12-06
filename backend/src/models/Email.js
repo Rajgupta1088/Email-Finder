@@ -4,6 +4,7 @@ import { verificationStates } from '../services/emailVerification.js';
 const sourceReferenceSchema = new mongoose.Schema({
   sourceUrl: { type: String, required: true },
   searchJobId: { type: mongoose.Schema.Types.ObjectId, ref: 'SearchJob', required: true },
+  searchLocation: { country: String, state: String, city: String },
   discoveredAt: { type: Date, default: Date.now }
 }, { _id: false });
 
@@ -22,6 +23,7 @@ const emailSchema = new mongoose.Schema({
   sourceUrl: { type: String, required: true },
   category: { type: String, required: true },
   country: { type: String, default: '' },
+  state: String,
   city: { type: String, default: '' },
   searchJobId: { type: mongoose.Schema.Types.ObjectId, ref: 'SearchJob', required: true },
   sourceReferences: { type: [sourceReferenceSchema], default: [] },

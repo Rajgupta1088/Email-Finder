@@ -1,3 +1,4 @@
+import { testAdmin } from '../authTestSupport.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { config } from '../src/config.js';
@@ -47,7 +48,8 @@ test('Places validation is available locally and the endpoint disables response 
   const server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
-  const res = await fetch(`http://127.0.0.1:${server.address().port}/api/places/search`, {
+  const request = await testAdmin(`http://127.0.0.1:${server.address().port}/api`);
+  const res = await request(`http://127.0.0.1:${server.address().port}/api/places/search`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query: ' ' })
   });
   assert.equal(res.status, 400);

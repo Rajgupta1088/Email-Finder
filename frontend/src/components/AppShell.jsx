@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
-  AppBar, Avatar, Box, Divider, Drawer, IconButton, List, ListItemButton, ListItemIcon,
+  AppBar, Avatar, Box, Button, Divider, Drawer, IconButton, List, ListItemButton, ListItemIcon,
   ListItemText, Toolbar, Typography, useMediaQuery
 } from '@mui/material';
 import { useTheme } from '@mui/material/styles';
@@ -12,6 +12,8 @@ import MailOutlineRoundedIcon from '@mui/icons-material/MailOutlineRounded';
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 import MenuRoundedIcon from '@mui/icons-material/MenuRounded';
 import AutoAwesomeRoundedIcon from '@mui/icons-material/AutoAwesomeRounded';
+import { useAuth } from '../pages/Auth.jsx';
+import { api } from '../api.js';
 
 const drawerWidth = 250;
 const navigation = [
@@ -22,6 +24,13 @@ const navigation = [
 ];
 
 export default function AppShell() {
+  const { user, setUser } = useAuth();
+  const [logoutError, setLogoutError] = useState(false);
+  const links = user.role === 'superadmin' ? [...navigation, { label: 'User Management', path: '/users', icon: <SettingsOutlinedIcon /> }] : navigation;
+  async function logout() {
+    try { await api.post('/auth/logout'); setUser(null); }
+    catch { setLogoutError(true); }
+  }
   const [mobileOpen, setMobileOpen] = useState(false);
   const theme = useTheme();
   const mobile = useMediaQuery(theme.breakpoints.down('md'));
@@ -32,13 +41,12 @@ export default function AppShell() {
       <Box className="brand">
         <Box className="brand-mark"><AutoAwesomeRoundedIcon /></Box>
         <Box>
-          <Typography className="brand-name">AppLogix</Typography>
-          <Typography className="brand-caption">AI EMAIL FINDER</Typography>
+          <Typography className="brand-name">Email Marketing CMS</Typography>
         </Box>
       </Box>
       <Typography className="nav-section">WORKSPACE</Typography>
       <List className="nav-list" disablePadding>
-        {navigation.map(item => (
+        {links.map(item => (
           <ListItemButton
             component={NavLink}
             to={item.path}
@@ -71,7 +79,7 @@ export default function AppShell() {
     </Box>
   );
 
-  const pageTitle = navigation.find(item => item.path === location.pathname)?.label ||
+  const pageTitle = links.find(item => item.path === location.pathname)?.label ||
     (location.pathname.startsWith('/history/') ? 'Search Results' : 'Settings');
 
   return (
@@ -91,8 +99,9 @@ export default function AppShell() {
             {mobile && <IconButton onClick={() => setMobileOpen(true)} edge="start" sx={{ mr: 1 }}><MenuRoundedIcon /></IconButton>}
             <Typography variant="subtitle1" fontWeight={700}>{pageTitle}</Typography>
             <Box sx={{ flex: 1 }} />
-            <Typography className="topbar-label">Discovery workspace</Typography>
-            <Avatar className="user-avatar">A</Avatar>
+            {logoutError && <Typography color="error" variant="caption">Sign-out failed</Typography>}
+            <Avatar className="user-avatar" aria-label={user.email}>{user.email[0].toUpperCase()}</Avatar>
+            <Button onClick={logout}>Sign out</Button>
           </Toolbar>
         </AppBar>
         <Box component="main" className="page-content"><Outlet /></Box>

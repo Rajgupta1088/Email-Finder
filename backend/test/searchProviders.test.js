@@ -193,6 +193,44 @@ test('Auto Finder interleaves web results with directory listings before scannin
   ]);
 });
 
+test('location expansion searches further cities and states only while the target is short', async t => {
+  for (const targetEmails of [2, 3]) {
+    await t.test(`target ${targetEmails}`, async sub => {
+      const queries = [];
+      const runtime = {
+        settings: { ...config, searchProvider: 'wikidata', searchRequestIntervalMs: 0, searchMaxQueries: 12, searchMaxRequests: 4 },
+        schedule: new Map(),
+        request: async (_url, options) => {
+          const query = options.data.params.arguments.query;
+          queries.push(query);
+          const site = query.includes('Ghaziabad') ? resultA : query.includes('Uttar Pradesh') ? null : resultB;
+          return { data: { jsonrpc: '2.0', id: 1, result: {
+            content: site ? [{ type: 'text', text: `Title: Company\nURL: ${site}` }] : []
+          } } };
+        }
+      };
+      const { job, store } = await runJob(sub, runtime, { mode: 'category', country: 'India', state: 'Uttar Pradesh',
+        city: 'Ghaziabad', webResearch: true, targetBasis: 'published', expandLocations: true, scanAll: true,
+        targetEmails, strategies: ['exact'] });
+      const searched = job.execution.locationsSearched;
+      assert.equal(searched[0].city, 'Ghaziabad');
+      assert.equal(job.status, 'completed');
+      assert.ok(queries.every(query => query.includes('India')));
+      if (targetEmails === 2) {
+        assert.equal(queries.length, 1);
+        assert.equal(searched.length, 1);
+      } else {
+        assert.equal(queries.length, 4);
+        assert.equal(searched[1].state, 'Uttar Pradesh');
+        assert.equal(searched[2].state, 'Uttar Pradesh');
+        assert.notEqual(searched[3].state, 'Uttar Pradesh');
+        const { emails } = store.listEmails({ searchJobId: job._id, forJob: true, page: 1, limit: 10 });
+        assert.deepEqual(emails.find(email => email.sourceUrl === resultB).searchLocation, searched[3]);
+      }
+    });
+  }
+});
+
 test('scan-all category jobs follow result pages beyond the ordinary per-query cap', async t => {
   const fixture = await provider(t, url => {
     const page = Number(url.searchParams.get('pageno'));

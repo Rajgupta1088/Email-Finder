@@ -45,7 +45,7 @@ export function freightDirectorySupports({ category, country }) {
 
 export async function findFreightWebsites(input) {
   if (!freightDirectorySupports(input)) return [];
-  const { country, city = '' } = input;
+  const { country, city = '', state = '' } = input;
   const code = countryCodes.get(country.trim().toLowerCase());
   const current = directoryRequests.get(code);
   if (!current || current.expiresAt <= Date.now()) {
@@ -56,6 +56,6 @@ export async function findFreightWebsites(input) {
     directoryRequests.set(code, { members, expiresAt: Date.now() + 60 * 60 * 1000 });
   }
   const members = await directoryRequests.get(code).members;
-  const location = [...words(city)];
+  const location = [...words(city || state)];
   return members.filter(member => location.every(word => member.location.has(word))).map(({ url }) => ({ url, official: true }));
 }

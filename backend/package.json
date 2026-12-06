@@ -1,5 +1,5 @@
 {
-  "name": "@applogix/email-finder-api",
+  "name": "@email-marketing-cms/api",
   "version": "1.0.0",
   "private": true,
   "type": "module",

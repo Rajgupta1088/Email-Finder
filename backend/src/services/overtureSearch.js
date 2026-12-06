@@ -1,7 +1,6 @@
-import cities from 'all-the-cities';
 import { asyncBufferFromUrl, parquetMetadataAsync, parquetReadObjects } from 'hyparquet';
 import { compressors } from 'hyparquet-compressors';
-import { countryCode } from './countryRegions.js';
+import { matchSearchCity } from './searchLocations.js';
 import { logger } from '../utils/logger.js';
 
 const catalogOrigin = 'https://stac.overturemaps.org';
@@ -10,10 +9,6 @@ const assetOrigins = new Set([
   'https://overturemapswestus2.blob.core.windows.net'
 ]);
 const placePath = /^\/release\/\d{4}-\d{2}-\d{2}\.\d+\/theme=places\/type=place\/[^/]+\.parquet$/;
-const localityAliases = [
-  ['mumbai', 'bombay', 'greater mumbai'], ['bengaluru', 'bangalore'], ['kolkata', 'calcutta'],
-  ['chennai', 'madras'], ['pune', 'poona'], ['gurugram', 'gurgaon'], ['moscow', 'moskva', 'москва']
-];
 const categoryGroups = [
   ['logistics', 'freight', 'freight_forwarder', 'cargo', 'customs_broker', 'shipping', 'trucking'],
   ['dentist', 'dental', 'dentistry', 'orthodontist'],
@@ -33,17 +28,10 @@ function normalize(value, separator = ' ') {
     .match(/[\p{L}\p{N}]+/gu)?.join(separator) || '';
 }
 
-export function overtureLocation({ country, city }) {
-  const code = countryCode(country?.trim() || '')?.toUpperCase();
-  const locality = normalize(city || '');
-  if (!code || !locality) return null;
-  const localities = localityAliases.find(group => group.includes(locality)) || [locality];
-  let match;
-  for (const candidate of cities) {
-    if (candidate.country === code && localities.includes(normalize(candidate.name)) &&
-        (!match || candidate.population > match.population)) match = candidate;
-  }
-  if (!match) return null;
+export function overtureLocation(input) {
+  const location = matchSearchCity(input);
+  if (!location) return null;
+  const { match, code, localities } = location;
   const [longitude, latitude] = match.loc.coordinates;
   const radiusKm = Math.min(70, Math.max(20, Math.sqrt(match.population) / 85));
   const latitudeDelta = radiusKm / 110;

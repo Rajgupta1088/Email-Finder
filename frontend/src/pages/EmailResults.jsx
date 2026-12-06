@@ -229,6 +229,7 @@ export default function EmailResults() {
               <TableRow className="email-category-row"><TableCell component="th" scope="rowgroup" colSpan={4}>{group.name}</TableCell></TableRow>
               {group.items.map(item => {
                 const verification = item.verification;
+                const searchLocation = [...new Set([item.searchLocation?.city, item.searchLocation?.state, item.searchLocation?.country].filter(Boolean))].join(', ');
                 const [label, color] = verificationLabels[verification?.status] || verificationLabels.unverified;
                 return <TableRow hover key={item._id} onClick={() => toggle(item._id)} className="email-row">
                   <TableCell padding="checkbox"><Checkbox checked={selected.includes(item._id)} onClick={event => event.stopPropagation()} /></TableCell>
@@ -240,6 +241,7 @@ export default function EmailResults() {
                     </Typography>}
                   </TableCell>
                   <TableCell>{item.sourceUrl ? <a className="email-link" href={item.sourceUrl} target="_blank" rel="noreferrer" onClick={event => event.stopPropagation()}>View source</a> : '—'}
+                    {searchLocation && <Typography variant="caption" color="text.secondary" display="block">Searched in {searchLocation}</Typography>}
                     {item.discoveredAt && <Typography variant="caption" color="text.secondary" display="block">
                       Found {new Date(item.discoveredAt).toLocaleDateString()}
                     </Typography>}

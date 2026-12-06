@@ -25,12 +25,13 @@ const countries = [
 export default function Finder() {
   const navigate = useNavigate();
   const [mode, setMode] = useState('category');
-  const [form, setForm] = useState({ category: '', country: '', city: '', formula: '', formulaCountry: '',
-    targetEmails: 100, categoryTarget: '100', emailType: 'business', scanAll: true, formulaDomains: [], strategies: [],
+  const [form, setForm] = useState({ category: '', country: '', state: '', city: '', formula: '', formulaCountry: '',
+    targetEmails: 100, categoryTarget: '100', emailType: 'business', scanAll: true, expandLocations: true, formulaDomains: [], strategies: [],
     googleQuery: '', googleEmailType: 'all', websiteUrls: '', websiteEmailType: 'all', researchFormula: null, researchText: '' });
   const [job, setJob] = useState(null);
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [locationOptions, setLocationOptions] = useState({ states: [], cities: [] });
   const active = Boolean(job && !terminalStatuses.includes(job.status));
   const categoryMode = mode === 'category';
   const formulaMode = mode === 'formula';
@@ -76,8 +77,38 @@ export default function Finder() {
     };
   }, [active, job?._id]);
 
+  useEffect(() => {
+    if (!categoryMode || !form.country.trim()) return undefined;
+    const controller = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const { data } = await api.get('/search/locations', {
+          signal: controller.signal, params: { country: form.country.trim(), state: form.state.trim() || undefined }
+        });
+        if (!controller.signal.aborted) setLocationOptions(data.data);
+      } catch {
+        if (!controller.signal.aborted) setLocationOptions({ states: [], cities: [] });
+      }
+    }, 200);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [categoryMode, form.country, form.state]);
+
   const change = key => event => setForm(value => ({ ...value, [key]: event.target.value }));
-  const changeCountry = country => setForm(value => ({ ...value, [countryKey]: country.slice(0, 80) }));
+  const changeCountry = country => {
+    const next = country.slice(0, 80);
+    if (countryKey === 'country' && next !== form.country) setLocationOptions({ states: [], cities: [] });
+    setForm(value => ({ ...value, [countryKey]: next,
+      ...(countryKey === 'country' && value.country !== next ? { state: '', city: '' } : {}) }));
+  };
+  const changeState = state => {
+    const next = state.slice(0, 120);
+    if (next !== form.state) setLocationOptions(value => ({ ...value, cities: [] }));
+    setForm(value => value.state === next ? value : { ...value, state: next, city: '' });
+  };
+  const changeCity = city => setForm(value => ({ ...value, city: city.slice(0, 100) }));
   const changeMode = value => {
     if (!value) return;
     setMode(value);
@@ -89,10 +120,10 @@ export default function Finder() {
     setError('');
     setSubmitting(true);
     try {
-      const { category, country, city, targetEmails } = form;
+      const { category, country, state, city, targetEmails } = form;
       const emailType = form[emailTypeKey];
-      let payload = { mode, category, country, city, emailType, targetEmails: categoryTarget,
-        targetBasis: 'published', webResearch: true, scanAll: form.scanAll };
+      let payload = { mode, category, country, state, city, emailType, targetEmails: categoryTarget,
+        targetBasis: 'published', webResearch: true, scanAll: form.scanAll, expandLocations: form.expandLocations };
       if (scansWebsites) {
         const query = websiteUrls.length === 1 ? `Website scan: ${websiteUrls[0]}`.slice(0, 500) : `Website scan (${websiteUrls.length} URLs)`;
         payload = { mode: 'websites', query, websiteUrls, emailType, targetEmails };
@@ -113,6 +144,8 @@ export default function Finder() {
   const verifiedTarget = job?.verificationRequired && !botJob;
   const targetCount = (verifiedTarget ? job?.verifiedEmailsFound : job?.uniqueEmailsFound) || 0;
   const progress = job ? Math.min(100, targetCount / job.targetEmails * 100) : 0;
+  const currentLocation = job?.execution?.activeLocation || job;
+  const locationLabel = currentLocation && [...new Set([currentLocation.city, currentLocation.state, currentLocation.country].filter(Boolean))].join(', ');
   const hasResults = job && ['completed', 'partial'].includes(job.status);
   const csvUrl = botJob && hasResults && job.uniqueEmailsFound > 0 ?
     api.getUri({ url: '/emails/export', params: { format: 'csv', searchJobId: job._id } }) : '';
@@ -158,8 +191,16 @@ export default function Finder() {
                 onInputChange={(_, value) => changeCountry(value)}
                 renderInput={params => <TextField {...params} required={!formulaMode} label={formulaMode ? 'Country (optional)' : 'Country'} placeholder="Select or type a country" inputProps={{ ...params.inputProps, maxLength: 80 }} />}
               />}
-              {categoryMode && <TextField label="City (optional)" placeholder="e.g. Mumbai" value={form.city}
-                onChange={change('city')} inputProps={{ maxLength: 100 }} />}
+              {categoryMode && <Box className="form-row">
+                <Autocomplete freeSolo fullWidth options={locationOptions.states} value={form.state} inputValue={form.state}
+                  onChange={(_, value) => changeState(value || '')} onInputChange={(_, value) => changeState(value)}
+                  renderInput={params => <TextField {...params} label="State / province (optional)" placeholder="Select or type a state"
+                    inputProps={{ ...params.inputProps, maxLength: 120 }} />} />
+                <Autocomplete freeSolo fullWidth options={locationOptions.cities} value={form.city} inputValue={form.city}
+                  onChange={(_, value) => changeCity(value || '')} onInputChange={(_, value) => changeCity(value)}
+                  renderInput={params => <TextField {...params} label="City (optional)" placeholder="Select or type a city"
+                    inputProps={{ ...params.inputProps, maxLength: 100 }} />} />
+              </Box>}
               {error && <Alert severity="error">{error}</Alert>}
               {(!researchMode || findings.websites.length > 0) && <>
               <Box className={formulaMode ? undefined : 'form-row'}>
@@ -171,9 +212,12 @@ export default function Finder() {
                 {!formulaMode && <FormControl fullWidth><InputLabel>Email domain</InputLabel><Select label="Email domain" value={form[emailTypeKey]}
                   onChange={change(emailTypeKey)}><MenuItem value="business">Business domains</MenuItem><MenuItem value="all">All domains</MenuItem><MenuItem value="gmail">Gmail only</MenuItem></Select></FormControl>}
               </Box>
-              {categoryMode && <FormControlLabel label="Scan all available results" control={<Checkbox checked={form.scanAll}
-                onChange={event => setForm(value => ({ ...value, scanAll: event.target.checked }))} />}
-                sx={{ alignSelf: 'flex-start' }} />}
+              {categoryMode && <Stack>
+                <FormControlLabel label="Expand to more cities and states if needed" control={<Checkbox checked={form.expandLocations}
+                  onChange={event => setForm(value => ({ ...value, expandLocations: event.target.checked }))} />} />
+                <FormControlLabel label="Scan all available results" control={<Checkbox checked={form.scanAll}
+                  onChange={event => setForm(value => ({ ...value, scanAll: event.target.checked }))} />} />
+              </Stack>}
               <Button type="submit" variant="contained" size="large" startIcon={submitting ? <CircularProgress size={18} color="inherit" /> : <SearchRoundedIcon />}
                 disabled={submitting || active || invalidCategoryTarget || invalidWebsites ||
                   (formulaMode && templateFields(form.formula).length > 0) || (googleMode && googleQuery.length < 2)}>
@@ -191,7 +235,7 @@ export default function Finder() {
           <Box className="progress-illustration"><SearchRoundedIcon /></Box>
           <Typography variant="h6" fontWeight={700}>{job ? (job.progress?.phase || job.status) : 'Ready when you are'}</Typography>
           <Typography color="text.secondary" variant="body2" sx={{ mt: 0.7, overflowWrap: 'anywhere' }}>
-            {job ? (job.mode === 'formula' ? [job.query, job.country].filter(Boolean).join(' · ') : [job.category, [job.city, job.country].filter(Boolean).join(', ')].filter(Boolean).join(' · ')) : 'Your search status and discovery counts will appear here.'}
+            {job ? (job.mode === 'formula' ? [job.query, job.country].filter(Boolean).join(' · ') : [job.category, locationLabel].filter(Boolean).join(' · ')) : 'Your search status and discovery counts will appear here.'}
           </Typography>
           {job && <>
             <LinearProgress aria-label="Email target progress" variant="determinate" value={progress} sx={{ my: 2.5, height: 7, borderRadius: 8 }} />
@@ -204,6 +248,7 @@ export default function Finder() {
               </>}
               <Box><strong>{job.execution?.uniqueWebsites ?? (job.totalWebsitesFound || 0)}</strong><span>Unique websites found</span></Box>
               <Box><strong>{job.execution?.websitesProcessed ?? (job.progress?.websitesCrawled || 0)}</strong><span>Websites processed</span></Box>
+              {job.execution?.locationsSearched?.length > 0 && <Box><strong>{job.execution.locationsSearched.length}</strong><span>Locations searched</span></Box>}
               <Box><strong>{job.execution?.emailsExtracted ?? (job.progress?.emailsExtracted || 0)}</strong><span>Emails extracted</span></Box>
               <Box><strong>{targetCount} / {job.targetEmails}</strong><span>{verifiedTarget ? 'Verified emails' : 'Unique emails saved'}</span></Box>
               {verifiedTarget && <Box><strong>{job.uniqueEmailsFound || 0}</strong><span>Unique business emails</span></Box>}

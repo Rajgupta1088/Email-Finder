@@ -1,0 +1,24 @@
+$kind: http-request
+name: Auto Finder location expansion
+order: 12000
+url: '{{base_url}}/search/preview'
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {"mode":"category","category":"Logistics","country":"India","state":"Uttar Pradesh","city":"Ghaziabad","targetEmails":100,"targetBasis":"published","webResearch":true,"expandLocations":true}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Plans nearby cities before other states in the same country", function () {
+        pm.response.to.have.status(200);
+        const plan = pm.response.json().data;
+        pm.expect(plan.locations[0]).to.deep.equal({country:"India",state:"Uttar Pradesh",city:"Ghaziabad"});
+        pm.expect(plan.locations[1].state).to.equal("Uttar Pradesh");
+        pm.expect(plan.locations[1].city).to.not.equal("Ghaziabad");
+        pm.expect(plan.locations.some(location => location.state !== "Uttar Pradesh")).to.equal(true);
+        pm.expect(plan.locations.every(location => location.country === "India")).to.equal(true);
+      });

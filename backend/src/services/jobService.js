@@ -28,7 +28,7 @@ const isEmailTypeAllowed = (email, emailType) => {
     (emailType === 'business' && !personalDomains.has(domain));
 };
 
-function buildEmailRecord({ email, sourceUrl }, job) {
+function buildEmailRecord({ email, sourceUrl }, job, location = job) {
   const normalizedEmail = email.toLowerCase();
   const domain = normalizedEmail.split('@').at(-1);
   const emailType = domain === 'gmail.com' ? 'gmail' : personalDomains.has(domain) ? 'other' : 'business';
@@ -38,8 +38,9 @@ function buildEmailRecord({ email, sourceUrl }, job) {
     emailType,
     sourceUrl,
     category: job.category,
-    country: job.country,
-    city: job.city
+    country: location.country,
+    state: location.state,
+    city: location.city
   };
 }
 
@@ -117,6 +118,14 @@ export async function processSearchJob(jobId, {
         execution.generatedQueries = entry.queries.length;
         execution.warnings = entry.warnings;
         break;
+      case 'location': {
+        const label = [...new Set([entry.location.city, entry.location.state, entry.location.country].filter(Boolean))].join(', ');
+        execution.activeLocation = entry.location;
+        (execution.locationsSearched ||= []).push(entry.location);
+        phase = entry.expanded ? `Expanding search to ${label}` : `Searching ${label}`;
+        log(phase);
+        break;
+      }
       case 'query':
         execution.strategy = entry.item.strategy;
         phase = entry.item.source === 'overture' ? 'Finding company websites in Overture Places' :
@@ -229,7 +238,7 @@ export async function processSearchJob(jobId, {
       if (backgroundVerification) queueVerification(unchecked);
       else await verifyCandidates(unchecked);
     }
-    const batches = shouldStopDiscovery() ? [] : findBatches(job, formula, { event, signal, settings });
+    const batches = shouldStopDiscovery() ? [] : findBatches(job, formula, { event, signal, settings, targetReached });
     for await (const candidates of batches) {
       if (signal.aborted) break;
       const websites = [];
@@ -277,7 +286,7 @@ export async function processSearchJob(jobId, {
         if (failed) log(`Could not read every permitted page on ${new URL(website.url).hostname}.`, 'warning');
         for (const result of emails) {
           if (!matches(result)) continue;
-          const record = buildEmailRecord(result, job);
+          const record = buildEmailRecord(result, job, website.location);
           const key = record.normalizedEmail;
           if (jobEmails.has(key)) {
             execution.duplicatesRemoved += 1;

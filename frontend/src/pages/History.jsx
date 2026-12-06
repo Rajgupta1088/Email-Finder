@@ -128,7 +128,7 @@ export default function History() {
                 <Typography fontWeight={650}>{job.category}</Typography>
                 {job.mode === 'formula' && <Typography display="block" variant="caption" color="text.secondary" sx={{ maxWidth: 320, overflowWrap: 'anywhere' }}>{job.query}</Typography>}
               </TableCell>
-              <TableCell>{[job.city, job.country].filter(Boolean).join(', ')}</TableCell>
+              <TableCell>{[...new Set([job.city, job.state, job.country].filter(Boolean))].join(', ')}</TableCell>
               <TableCell>{job.targetEmails}</TableCell>
               <TableCell>{job.verificationRequired ? `${job.verifiedEmailsFound || 0} verified · ${job.uniqueEmailsFound || 0} saved` : job.uniqueEmailsFound || 0}</TableCell>
               <TableCell><span className={`status-pill status-${job.status}`}>{job.status}</span></TableCell>
@@ -147,7 +147,7 @@ export default function History() {
       <Dialog open={Boolean(deleteRequest)} onClose={deleting ? undefined : () => setDeleteRequest(null)} aria-labelledby="delete-search-title" fullWidth maxWidth="xs">
         <DialogTitle id="delete-search-title">{deleteTitle} from history?</DialogTitle>
         <DialogContent>
-          {deleteRequest?.job && <Typography>{[deleteRequest.job.category, deleteRequest.job.city, deleteRequest.job.country].filter(Boolean).join(' · ')}</Typography>}
+          {deleteRequest?.job && <Typography>{[deleteRequest.job.category, deleteRequest.job.city, deleteRequest.job.state, deleteRequest.job.country].filter(Boolean).join(' · ')}</Typography>}
           <Typography color="text.secondary" sx={{ mt: 1 }}>Saved addresses are available in Email Results.</Typography>
           {deleteError && <Alert severity="error" sx={{ mt: 2 }}>{deleteError}</Alert>}
         </DialogContent>

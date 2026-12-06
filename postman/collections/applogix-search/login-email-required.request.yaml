@@ -1,0 +1,19 @@
+$kind: http-request
+name: Login requires an email address
+order: 13500
+url: '{{base_url}}/auth/login'
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {"username":"superadmin","password":"test-only-placeholder"}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Legacy username payload is rejected", function () {
+        pm.response.to.have.status(400);
+        pm.expect(pm.response.json().error.details.some(issue => issue.path === "email")).to.equal(true);
+      });
