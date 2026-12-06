@@ -21,6 +21,7 @@ export default function History() {
   const [deleting, setDeleting] = useState(false);
   const [notice, setNotice] = useState('');
   const [revision, setRevision] = useState(0);
+  const [continuing, setContinuing] = useState(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -56,6 +57,21 @@ export default function History() {
     setDeleteError('');
     setNotice('');
     setDeleteRequest({ ids, job });
+  };
+
+  const continueSearch = async job => {
+    setContinuing(job._id);
+    setError('');
+    setNotice('');
+    try {
+      await api.post(`/search/${job._id}/continue`);
+      setRevision(value => value + 1);
+      setNotice('Search queued to continue with its saved emails.');
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setContinuing(null);
+    }
   };
 
   const deleteSearches = async () => {
@@ -136,6 +152,8 @@ export default function History() {
               <TableCell>
                 <Stack direction="row" spacing={1}>
                   <Button component={Link} to={`/history/${job._id}`} size="small" endIcon={<OpenInNewRoundedIcon />}>Results</Button>
+                  {job.status === 'partial' && job.mode === 'category' && job.expandLocations && job.execution?.moreLocations !== false &&
+                    <Button size="small" disabled={Boolean(continuing)} onClick={() => continueSearch(job)}>Continue</Button>}
                   <Button size="small" color="error" startIcon={<DeleteOutlineRoundedIcon />} onClick={() => confirmDelete([job._id], job)}>Delete</Button>
                 </Stack>
               </TableCell>

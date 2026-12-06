@@ -14,6 +14,7 @@ const metricCards = [
   { key: 'totalJobs', label: 'Total search jobs', icon: <SearchRoundedIcon />, tone: 'blue' },
   { key: 'emailsToday', label: 'Emails discovered today', icon: <TodayRoundedIcon />, tone: 'green' }
 ];
+const activeStatuses = new Set(['queued', 'searching', 'discovering', 'extracting']);
 
 export default function Dashboard() {
   const [stats, setStats] = useState(null);
@@ -21,7 +22,30 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    api.get('/dashboard/stats').then(({ data }) => setStats(data.data)).catch(err => setError(errorMessage(err))).finally(() => setLoading(false));
+    const controller = new AbortController();
+    let timer;
+    let activeSearch = false;
+    const load = async () => {
+      try {
+        const { data } = await api.get('/dashboard/stats', { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        setStats(data.data);
+        setError('');
+        activeSearch = data.data.recentSearches.some(job => activeStatuses.has(job.status));
+      } catch (err) {
+        if (!controller.signal.aborted) setError(errorMessage(err));
+      } finally {
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          if (activeSearch) timer = window.setTimeout(load, 3000);
+        }
+      }
+    };
+    load();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
   }, []);
 
   return (
@@ -60,12 +84,17 @@ export default function Dashboard() {
                   {stats.recentSearches.map(job => {
                     const verifiedTarget = job.verificationRequired && job.targetBasis !== 'published';
                     const count = verifiedTarget ? job.verifiedEmailsFound : job.uniqueEmailsFound;
+                    const location = job.execution?.activeLocation || job;
+                    const locationLabel = [...new Set([location.city, location.state, location.country].filter(Boolean))].join(', ');
                     return (
                       <Box className="recent-row" key={job._id}>
                         <Box className="recent-mark"><SearchRoundedIcon /></Box>
                         <Box sx={{ flex: 1, minWidth: 0 }}>
                           <Typography fontWeight={650} noWrap>{job.category}</Typography>
-                          <Typography variant="body2" color="text.secondary">{[job.city, job.country].filter(Boolean).join(', ') || 'No location'}</Typography>
+                          <Typography variant="body2" color="text.secondary">{locationLabel || 'No location'}</Typography>
+                          {job.progress?.phase && <Typography variant="caption" color="text.secondary">
+                            {job.execution?.round ? `Round ${job.execution.round} · ` : ''}{job.progress.phase}
+                          </Typography>}
                         </Box>
                         <Box className="recent-count"><Typography fontWeight={700}>{count || 0} / {job.targetEmails}</Typography><Typography variant="caption" color="text.secondary">{verifiedTarget ? 'verified' : 'emails'}</Typography></Box>
                         <span className={`status-pill status-${job.status}`}>{job.status}</span>

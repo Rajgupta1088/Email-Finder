@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { describeSearchJob } from './jobStatus.js';
+import { activeJobStatuses, describeSearchJob } from './jobStatus.js';
 import { verificationProvider } from './emailVerification.js';
 import { emailCategoryKey, uniqueEmailCategories } from './emailCategories.js';
 import { searchLocationOf } from './searchLocations.js';
@@ -86,6 +86,20 @@ export function createSqliteStore(DatabaseSync, file) {
       return job;
     },
     getJob: id => describeSearchJob(getJob(id)),
+    pendingJobIds() {
+      const statuses = activeJobStatuses.map(() => '?').join(', ');
+      return db.prepare(`SELECT id FROM jobs WHERE ${visibleJobs} AND json_extract(document, '$.status') IN (${statuses}) ORDER BY created_at`)
+        .all(...activeJobStatuses).map(({ id }) => id);
+    },
+    requeuePartialJob(id) {
+      return transaction(() => {
+        const job = getJob(id);
+        if (job?.status !== 'partial') return false;
+        saveJob({ ...job, status: 'queued', completedAt: null, error: null, errorCode: null,
+          progress: { ...job.progress, phase: 'Queued to continue' } });
+        return true;
+      });
+    },
     removeJob(id) {
       return db.prepare(`UPDATE jobs SET document = json_set(document, '$.removedAt', ?) WHERE id = ? AND ${visibleJobs}`)
         .run(now(), id).changes > 0;

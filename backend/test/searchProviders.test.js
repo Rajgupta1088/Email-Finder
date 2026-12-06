@@ -7,6 +7,7 @@ import { config } from '../src/config.js';
 import { processSearchJob } from '../src/services/jobService.js';
 import { parseSearchFormula } from '../src/services/searchFormula.js';
 import { searchWebsiteBatches, testSearch } from '../src/services/searchService.js';
+import { planSearchLocations, searchLocationKey } from '../src/services/searchLocations.js';
 import { createSqliteStore } from '../src/services/sqliteStore.js';
 
 const formulaQuery = '"logistics" "Mumbai" ("info@" OR "contact@")';
@@ -193,7 +194,7 @@ test('Auto Finder interleaves web results with directory listings before scannin
   ]);
 });
 
-test('location expansion searches further cities and states only while the target is short', async t => {
+test('location expansion tries another city in the same state only while the target is short', async t => {
   for (const targetEmails of [2, 3]) {
     await t.test(`target ${targetEmails}`, async sub => {
       const queries = [];
@@ -203,7 +204,7 @@ test('location expansion searches further cities and states only while the targe
         request: async (_url, options) => {
           const query = options.data.params.arguments.query;
           queries.push(query);
-          const site = query.includes('Ghaziabad') ? resultA : query.includes('Uttar Pradesh') ? null : resultB;
+          const site = query.includes('Ghaziabad') ? resultA : resultB;
           return { data: { jsonrpc: '2.0', id: 1, result: {
             content: site ? [{ type: 'text', text: `Title: Company\nURL: ${site}` }] : []
           } } };
@@ -220,34 +221,136 @@ test('location expansion searches further cities and states only while the targe
         assert.equal(queries.length, 1);
         assert.equal(searched.length, 1);
       } else {
-        assert.equal(queries.length, 4);
+        assert.equal(queries.length, 2);
         assert.equal(searched[1].state, 'Uttar Pradesh');
-        assert.equal(searched[2].state, 'Uttar Pradesh');
-        assert.notEqual(searched[3].state, 'Uttar Pradesh');
         const { emails } = store.listEmails({ searchJobId: job._id, forJob: true, page: 1, limit: 10 });
-        assert.deepEqual(emails.find(email => email.sourceUrl === resultB).searchLocation, searched[3]);
+        assert.deepEqual(emails.find(email => email.sourceUrl === resultB).searchLocation, searched[1]);
       }
     });
   }
 });
 
-test('scan-all expansion reserves requests for later states', async t => {
+test('short rounds continue through cities in the same state, then the next state, using one saved target', async t => {
+  const store = createSqliteStore(DatabaseSync, ':memory:');
+  t.after(() => store.close());
+  const criteria = { ...input, mode: 'category', country: 'India', state: 'Uttar Pradesh', city: 'Ghaziabad',
+    strategies: ['exact'], expandLocations: true, webResearch: true, verificationRequired: false, targetBasis: 'published', targetEmails: 3 };
+  const ordered = planSearchLocations(criteria, Infinity);
+  const firstOtherState = ordered.findIndex(location => location.state !== criteria.state);
+  assert.ok(firstOtherState > 2);
+  assert.ok(ordered.slice(firstOtherState).every(location => location.state !== criteria.state));
+  const remaining = [ordered[firstOtherState - 2], ordered[firstOtherState - 1], ordered[firstOtherState]];
+  const remainingKeys = new Set(remaining.map(searchLocationKey));
+  const attempted = ordered.filter(location => !remainingKeys.has(searchLocationKey(location)));
+  const job = store.createJob(criteria);
+  store.updateJob(job._id, { status: 'extracting', phase: 'Scanning', execution: { locationsSearched: attempted } });
+  const email = 'saved@first-business.test';
+  store.saveEmail({ ...criteria, email, normalizedEmail: email, sourceUrl: resultA, emailType: 'business' }, job._id);
+  const settings = { ...config, searchProvider: 'exa', overtureEnabled: false, searchMaxQueries: 1, searchMaxRequests: 1,
+    searchRequestIntervalMs: 0 };
+  const requests = [];
+  const run = () => processSearchJob(job._id, {
+    store, settings, resume: true,
+    findBatches: (criteria, formula, runtime) => searchWebsiteBatches(criteria, formula, {
+      ...runtime, schedule: new Map(), request: async (_url, options) => {
+        requests.push(options.data.params.arguments.query);
+        return { data: { jsonrpc: '2.0', id: 1, result: {
+          content: [{ type: 'text', text: `Title: Company\nURL: https://round-${requests.length}.test/` }]
+        } } };
+      }
+    }),
+    crawl: async url => ({ emails: requests.length === 1 ? [] : [{ email: `info@${new URL(url).hostname}`, sourceUrl: url }], failed: false })
+  });
+  assert.equal(await run(), true);
+  assert.equal(store.getJob(job._id).status, 'queued');
+  assert.equal(await run(), true);
+  assert.equal(store.getJob(job._id).uniqueEmailsFound, 2);
+  await run();
+  const current = store.getJob(job._id);
+  assert.equal(current.status, 'completed');
+  assert.equal(current.uniqueEmailsFound, 3);
+  assert.equal(current.execution.round, 3);
+  assert.deepEqual(current.execution.locationsSearched.slice(-3), remaining);
+  assert.ok(requests.every((query, index) => query.includes(remaining[index].city)));
+});
+
+test('a country-wide search resumes at an unsearched city and keeps its saved emails', async t => {
+  const store = createSqliteStore(DatabaseSync, ':memory:');
+  t.after(() => store.close());
+  const original = { country: 'USA', state: '', city: '' };
+  const job = store.createJob({ ...input, ...original, mode: 'category', strategies: ['exact'], expandLocations: true,
+    targetBasis: 'published', webResearch: true, verificationRequired: false, targetEmails: 2 });
+  const saved = 'info@first-business.test';
+  store.saveEmail({ email: saved, normalizedEmail: saved, sourceUrl: resultA, emailType: 'business', ...original }, job._id);
+  store.updateJob(job._id, { status: 'extracting', phase: 'Scanning', execution: { locationsSearched: [original] } });
+  const queries = [];
+  const settings = { ...config, searchProvider: 'exa', overtureEnabled: false, searchMaxQueries: 5, searchRequestIntervalMs: 0 };
+  const found = 'contact@other-business.test';
+  await processSearchJob(job._id, {
+    store, resume: true, settings,
+    findBatches: (criteria, parsed, runtime) => searchWebsiteBatches(criteria, parsed, {
+      ...runtime, schedule: new Map(), request: async (_url, options) => {
+        queries.push(options.data.params.arguments.query);
+        return { data: { jsonrpc: '2.0', id: 1, result: {
+          content: [{ type: 'text', text: `Title: Company\nURL: ${resultB}` }]
+        } } };
+      }
+    }),
+    crawl: async () => ({ emails: [{ email: found, sourceUrl: resultB }], failed: false })
+  });
+  const current = store.getJob(job._id);
+  assert.equal(current.status, 'completed');
+  assert.deepEqual(store.exportEmails({ searchJobId: job._id }).sort(), [found, saved].sort());
+  assert.deepEqual(current.execution.locationsSearched[0], original);
+  const next = current.execution.locationsSearched[1];
+  assert.ok(next?.city && next?.state);
+  assert.equal(next.country, 'USA');
+  assert.equal(queries.length, 1);
+  assert.ok(queries[0].includes(next.city));
+});
+
+test('location expansion tries the next city before draining a large directory', async () => {
+  const input = { mode: 'category', category: 'Dentists', city: 'Ghaziabad', country: 'India',
+    state: 'Uttar Pradesh', webResearch: true, expandLocations: true };
+  const directory = Array.from({ length: 70 }, (_, index) => ({ url: `https://listed-business-${index}.test/` }));
+  let targetReached = false;
+  const locations = [];
+  const batchSizes = [];
+  for await (const batch of searchWebsiteBatches(input, null, {
+    settings: { ...config, searchProvider: 'exa', overtureEnabled: true, searchMaxQueries: 12, searchRequestIntervalMs: 0 },
+    targetReached: () => targetReached,
+    schedule: new Map(),
+    lookupOverture: async criteria => criteria.city === input.city ? directory : [],
+    request: async (_url, options) => ({ data: { jsonrpc: '2.0', id: 1, result: {
+      content: options.data.params.arguments.query.includes(input.city) ? [] : [{ type: 'text', text: `Title: Company\nURL: ${resultB}` }]
+    } } })
+  })) {
+    locations.push(batch[0].location.city);
+    batchSizes.push(batch.length);
+    if (batch[0].location.city !== input.city) targetReached = true;
+  }
+  assert.deepEqual(batchSizes, [12, 1]);
+  assert.equal(locations[0], input.city);
+  assert.notEqual(locations[1], input.city);
+});
+
+test('scan-all expansion reserves requests for later cities', async t => {
+  const criteria = { mode: 'category', country: 'India', state: 'Uttar Pradesh', city: 'Ghaziabad', webResearch: true,
+    targetBasis: 'published', targetEmails: 1, expandLocations: true, scanAll: true };
+  const last = planSearchLocations(criteria, 8).at(-1);
   const fixture = await provider(t, url => {
     const query = url.searchParams.get('q');
-    return { body: { results: [{ url: query.includes('Jaipur') ? resultB : 'ftp://ignored.test/' }] } };
+    return { body: { results: [{ url: query.includes(`"${last.city}"`) ? resultB : 'ftp://ignored.test/' }] } };
   });
   Object.assign(fixture.runtime.settings, { overtureEnabled: false, searchMaxQueries: 12, searchMaxRequests: 8 });
-  const { job, store } = await runJob(t, fixture.runtime, {
-    mode: 'category', country: 'India', state: 'Uttar Pradesh', city: 'Ghaziabad', webResearch: true,
-    targetBasis: 'published', targetEmails: 1, expandLocations: true, scanAll: true
-  });
+  const { job, store } = await runJob(t, fixture.runtime, criteria);
   const searched = job.execution.locationsSearched;
   assert.equal(fixture.requests.length, 8);
   assert.ok(fixture.requests.every(({ url }) => url.searchParams.get('pageno') === '1'));
   assert.deepEqual(searched.slice(0, 3).map(location => location.state), Array(3).fill('Uttar Pradesh'));
   assert.ok(searched.every(location => location.country === 'India'));
   const { emails } = store.listEmails({ searchJobId: job._id, forJob: true, page: 1, limit: 10 });
-  assert.deepEqual(emails[0].searchLocation, { country: 'India', state: 'Rajasthan', city: 'Jaipur' });
+  assert.deepEqual(emails[0].searchLocation, last);
   assert.equal(job.status, 'completed');
 });
 

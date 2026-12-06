@@ -3,7 +3,7 @@ import { config } from '../config.js';
 import { Email } from '../models/Email.js';
 import { SearchJob } from '../models/SearchJob.js';
 import { createSqliteStore } from './sqliteStore.js';
-import { describeSearchJob } from './jobStatus.js';
+import { activeJobStatuses, describeSearchJob } from './jobStatus.js';
 import { verificationProvider } from './emailVerification.js';
 import { emailCategoryKey, uniqueEmailCategories } from './emailCategories.js';
 import { searchLocationOf } from './searchLocations.js';
@@ -97,6 +97,16 @@ const mongoStore = {
       SearchJob.countDocuments(filter)
     ]);
     return { jobs: jobs.map(describeSearchJob), total };
+  },
+  async pendingJobIds() {
+    const jobs = await SearchJob.find({ ...visibleJobs, status: { $in: activeJobStatuses } }).sort({ createdAt: 1 }).select('_id').lean();
+    return jobs.map(job => job._id);
+  },
+  async requeuePartialJob(id) {
+    const result = await SearchJob.updateOne({ _id: id, ...visibleJobs, status: 'partial' }, { $set: {
+      status: 'queued', completedAt: null, error: null, errorCode: null, 'progress.phase': 'Queued to continue'
+    } });
+    return result.modifiedCount > 0;
   },
   async saveEmail(email, searchJobId) {
     const { normalizedEmail, sourceUrl } = email;

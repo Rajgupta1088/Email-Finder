@@ -163,6 +163,27 @@ router.get('/:id', async (req, res, next) => {
   }
 });
 
+router.post('/:id/continue', async (req, res, next) => {
+  try {
+    if (!isValidObjectId(req.params.id)) return res.status(400).json({ success: false, error: { message: 'Invalid search job id' } });
+    const id = req.params.id.toLowerCase();
+    const store = getStore();
+    const job = await store.getJob(id);
+    if (!job) return res.status(404).json({ success: false, error: { message: 'Search job not found' } });
+    if (job.status !== 'partial' || job.mode !== 'category' || !job.expandLocations || isSearchJobActive(id)) {
+      return res.status(409).json({ success: false, error: { message: 'Only a partial Auto Finder search with location expansion can continue.' } });
+    }
+    const plan = previewSearch(job, null, job.execution?.locationsSearched);
+    if (!plan.queries.length) return res.status(409).json({ success: false, error: { message: 'No unsearched locations are available.' } });
+    requireSearchConfiguration(plan);
+    if (!await store.requeuePartialJob(id)) return res.status(409).json({ success: false, error: { message: 'This search is no longer partial.' } });
+    queueSearchJob(id, { resume: true });
+    res.status(202).json({ success: true, data: { job: await store.getJob(id) } });
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.get('/:id/emails', async (req, res, next) => {
   try {
     if (!isValidObjectId(req.params.id)) return res.status(400).json({ success: false, error: { message: 'Invalid search job id' } });

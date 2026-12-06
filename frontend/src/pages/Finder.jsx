@@ -213,9 +213,9 @@ export default function Finder() {
                   onChange={change(emailTypeKey)}><MenuItem value="business">Business domains</MenuItem><MenuItem value="all">All domains</MenuItem><MenuItem value="gmail">Gmail only</MenuItem></Select></FormControl>}
               </Box>
               {categoryMode && <Stack>
-                <FormControlLabel label="Search more cities and states in this country if the target is short" control={<Checkbox checked={form.expandLocations}
+                <FormControlLabel label="Keep searching this country until the target is reached, starting with nearby cities in the same state" control={<Checkbox checked={form.expandLocations}
                   onChange={event => setForm(value => ({ ...value, expandLocations: event.target.checked }))} />} />
-                <FormControlLabel label="Keep scanning the current location after reaching the target" control={<Checkbox checked={form.scanAll}
+                <FormControlLabel label={form.expandLocations ? 'Scan more result pages in each city' : 'Keep scanning the current location after reaching the target'} control={<Checkbox checked={form.scanAll}
                   onChange={event => setForm(value => ({ ...value, scanAll: event.target.checked }))} />} />
               </Stack>}
               <Button type="submit" variant="contained" size="large" startIcon={submitting ? <CircularProgress size={18} color="inherit" /> : <SearchRoundedIcon />}

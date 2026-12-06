@@ -2,12 +2,14 @@ import { app } from './app.js';
 import { disconnectAuth, initializeAuth } from './services/auth.js';
 import { config } from './config.js';
 import { logger } from './utils/logger.js';
+import { recoverSearchJobs } from './services/jobService.js';
 import { connectDatabase, databaseType, disconnectDatabase } from './services/store.js';
 
 try {
   await connectDatabase();
   await initializeAuth();
   logger.info({ databaseType }, 'Database connected');
+  await recoverSearchJobs().catch(err => logger.warn({ err }, 'Could not recover unfinished searches'));
 } catch (error) {
   logger.warn({ err: error, databaseType }, 'Database unavailable');
 }

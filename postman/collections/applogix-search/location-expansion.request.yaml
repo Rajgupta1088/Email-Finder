@@ -13,14 +13,15 @@ scripts:
   - type: afterResponse
     language: text/javascript
     code: |-
-      pm.test("Plans more than six locations, with nearby cities before other states in the same country", function () {
+      pm.test("Plans the first round in Uttar Pradesh and reports more unsearched locations", function () {
         pm.response.to.have.status(200);
         const plan = pm.response.json().data;
         pm.expect(plan.locations[0]).to.deep.equal({country:"India",state:"Uttar Pradesh",city:"Ghaziabad"});
         pm.expect(plan.locations[1].state).to.equal("Uttar Pradesh");
         pm.expect(plan.locations[1].city).to.not.equal("Ghaziabad");
         pm.expect(plan.locations.length).to.be.above(6);
-        pm.expect(plan.locations.some(location => location.state !== "Uttar Pradesh")).to.equal(true);
+        pm.expect(plan.locations.every(location => location.state === "Uttar Pradesh")).to.equal(true);
+        pm.expect(plan.moreLocations).to.equal(true);
         pm.expect(plan.locations.every(location => location.country === "India")).to.equal(true);
         pm.expect(new Set(plan.locations.map(location => [location.state, location.city].join("|"))).size).to.equal(plan.locations.length);
       });

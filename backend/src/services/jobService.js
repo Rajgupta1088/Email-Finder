@@ -3,6 +3,8 @@ import { config } from '../config.js';
 import { crawlWebsite, relevantBusinessEmail, runWithConcurrency } from './crawlerService.js';
 import { searchWebsiteBatches } from './searchService.js';
 import { getStore } from './store.js';
+import { activeJobStatuses } from './jobStatus.js';
+import { searchLocationKey } from './searchLocations.js';
 import { logger } from '../utils/logger.js';
 import { verificationBatchSize, verificationStates, verifyStoredEmails } from './emailVerification.js';
 import { formulaContactPaths, matchesFormulaSite, matchesFormulaAddress, parseSearchFormula } from './searchFormula.js';
@@ -49,7 +51,7 @@ export async function processSearchJob(jobId, {
   verify = verifyStoredEmails, settings = config
 } = {}) {
   const job = await store.getJob(jobId);
-  if (!job || (resume && !['queued', 'searching', 'discovering', 'extracting'].includes(job.status))) return;
+  if (!job || (resume && !activeJobStatuses.includes(job.status))) return;
   const startedAt = Date.now();
   const signal = AbortSignal.timeout(settings.jobMaxRuntimeMs);
   const verificationRequired = job.verificationRequired === true;
@@ -57,6 +59,8 @@ export async function processSearchJob(jobId, {
   const businessResearch = job.mode === 'category' && job.webResearch === true;
   const backgroundVerification = businessResearch && verificationRequired && !verifiedTarget;
   const scanAll = job.scanAll === true;
+  const continuous = job.mode === 'category' && job.expandLocations === true;
+  const stopAtTarget = continuous || !scanAll;
   const domains = new Set();
   const seeds = new Set();
   const pages = new Set();
@@ -66,12 +70,20 @@ export async function processSearchJob(jobId, {
   const pendingEmails = new Set();
   const verifiedEmails = new Set(resume && verificationRequired ? await store.exportEmails({ searchJobId: jobId, verificationStatus: 'verified' }) : []);
   const checked = new Map();
+  const previousLocations = resume ? (job.execution?.locationsSearched || []) : [];
+  const searchedLocations = new Set(previousLocations.map(searchLocationKey));
+  const previousExecution = resume ? job.execution : undefined;
   const execution = {
     provider: job.mode === 'google' ? 'google' : settings.searchProvider, generatedQueries: 0, completedQueries: 0, searchResults: 0, resultPages: 0,
     uniqueWebsites: 0, websitesProcessed: 0, emailsExtracted: 0, duplicatesRemoved: 0, failedRequests: 0,
-    requests: 0, pages: 0, strategy: null, logs: [], queries: [], warnings: []
+    requests: 0, pages: 0, strategy: null, logs: previousExecution?.logs?.slice(-60) || [], queries: [], warnings: [],
+    locationsSearched: [...previousLocations], activeLocation: previousExecution?.activeLocation || previousLocations.at(-1),
+    ...(continuous && { round: (previousExecution?.round || 0) + 1 })
   };
   let budgetReason;
+  let providerUnavailable;
+  let plannedLocations = [];
+  let additionalLocations = false;
   let sourceIncomplete = false;
   let status = 'searching';
   let phase = 'Finding public business websites';
@@ -80,7 +92,7 @@ export async function processSearchJob(jobId, {
   let pendingVerification = 0;
   let verificationFailed = false;
   const targetReached = () => (verifiedTarget ? verifiedEmails.size : jobEmails.size) >= job.targetEmails;
-  const shouldStopDiscovery = () => !scanAll && (verifiedTarget ? targetReached() :
+  const shouldStopDiscovery = () => stopAtTarget && (verifiedTarget ? targetReached() :
     jobEmails.size + pendingEmails.size >= job.targetEmails);
   const log = (message, type = 'info') => {
     execution.logs.push({ at: new Date().toISOString(), message, type });
@@ -117,11 +129,18 @@ export async function processSearchJob(jobId, {
         execution.queries = entry.queries.map(({ strategy, query, providerQuery }) => ({ strategy, query, providerQuery }));
         execution.generatedQueries = entry.queries.length;
         execution.warnings = entry.warnings;
+        plannedLocations = entry.locations || [];
+        additionalLocations = entry.moreLocations === true;
+        execution.moreLocations = additionalLocations || plannedLocations.length > 0;
         break;
       case 'location': {
         const label = [...new Set([entry.location.city, entry.location.state, entry.location.country].filter(Boolean))].join(', ');
         execution.activeLocation = entry.location;
-        (execution.locationsSearched ||= []).push(entry.location);
+        const key = searchLocationKey(entry.location);
+        if (!searchedLocations.has(key)) {
+          searchedLocations.add(key);
+          execution.locationsSearched.push(entry.location);
+        }
         phase = entry.expanded ? `Expanding search to ${label}` : `Searching ${label}`;
         log(phase);
         break;
@@ -146,7 +165,10 @@ export async function processSearchJob(jobId, {
       case 'request': execution.requests += 1; break;
       case 'failure': execution.failedRequests += 1; break;
       case 'limit': budgetReason = entry.message; break;
-      case 'warning': execution.warnings = [...execution.warnings, entry.message]; break;
+      case 'warning':
+        if (entry.code?.startsWith('PROVIDER_')) providerUnavailable = entry;
+        execution.warnings.push(entry.message);
+        break;
       default: break;
     }
     if (entry.message && entry.type !== 'limit') log(entry.message, ['failure', 'warning'].includes(entry.type) ? 'warning' : 'info');
@@ -162,7 +184,7 @@ export async function processSearchJob(jobId, {
     if (verdict.status === 'verified') verifiedEmails.add(address);
   }
   async function verifyCandidates(candidates, newContacts) {
-    const limitByVerifiedTarget = verifiedTarget && !scanAll;
+    const limitByVerifiedTarget = verifiedTarget && stopAtTarget;
     if (!verificationRequired || !candidates.length || (limitByVerifiedTarget && targetReached()) || (signal.aborted && !newContacts)) return;
     if (!backgroundVerification) {
       phase = 'Checking mail servers for saved addresses';
@@ -204,6 +226,18 @@ export async function processSearchJob(jobId, {
     await flush();
     await verificationWork;
   }
+  async function queueNextRound() {
+    if (!continuous) return false;
+    execution.moreLocations = additionalLocations || plannedLocations.some(location => !searchedLocations.has(searchLocationKey(location)));
+    if (targetReached() || providerUnavailable || !execution.moreLocations || searchedLocations.size === previousLocations.length) return false;
+    status = 'queued';
+    phase = 'Continuing to the next city';
+    if (signal.aborted) log('This round reached its time limit.');
+    if (budgetReason) log(budgetReason);
+    log(phase);
+    await flush({ completedAt: null });
+    return true;
+  }
   const hostOf = url => url.hostname.replace(/^www\./, '').replace(/\.$/, '');
   function reservePage(url) {
     if (signal.aborted || pages.has(url)) return false;
@@ -230,15 +264,16 @@ export async function processSearchJob(jobId, {
     };
     if (resume && typeof store.getEmailVerifications === 'function') {
       for (const { address, verification } of await store.getEmailVerifications([...jobEmails])) recordVerdict(address, verification);
-      log('Resumed after restart. Saved contacts are included.');
+      log(continuous && previousExecution?.round ? `Starting search round ${execution.round}. Saved contacts are included.` :
+        'Resuming the search with saved contacts.');
     }
     await flush({ startedAt: resume && job.startedAt ? job.startedAt : new Date(), resetWebsiteProgress: resume, error: null, errorCode: null });
     if (resume) {
-      const unchecked = [...jobEmails].filter(address => !verifiedEmails.has(address));
+      const unchecked = [...jobEmails].filter(address => backgroundVerification ? !checked.has(address) : !verifiedEmails.has(address));
       if (backgroundVerification) queueVerification(unchecked);
       else await verifyCandidates(unchecked);
     }
-    const batches = shouldStopDiscovery() ? [] : findBatches(job, formula, { event, signal, settings, targetReached });
+    const batches = shouldStopDiscovery() ? [] : findBatches(job, formula, { event, signal, settings, targetReached, previousLocations });
     for await (const candidates of batches) {
       if (signal.aborted) break;
       const websites = [];
@@ -326,10 +361,11 @@ export async function processSearchJob(jobId, {
       await flush();
     }
     await finishVerification();
+    if (await queueNextRound()) return true;
     if (targetReached()) {
       status = 'completed';
       phase = verifiedTarget ? 'Verified email target reached' : 'Email target reached';
-      if (scanAll) {
+      if (!stopAtTarget) {
         if (signal.aborted || execution.pages >= settings.searchMaxCrawlPages || budgetReason) {
           phase = 'Email target reached. Search limit reached';
         } else if (sourceIncomplete) {
@@ -340,7 +376,9 @@ export async function processSearchJob(jobId, {
       }
     } else {
       status = 'partial';
-      if (signal.aborted) phase = 'Search time limit reached';
+      if (providerUnavailable) phase = 'Search provider is unavailable. Results saved';
+      else if (continuous && !execution.moreLocations) phase = 'Available search locations exhausted';
+      else if (signal.aborted) phase = 'Search time limit reached';
       else if (budgetReason || execution.pages >= settings.searchMaxCrawlPages) phase = 'Search budget exhausted';
       else if (execution.warnings.length && execution.failedRequests && execution.searchResults === 0) phase = 'Search provider returned incomplete results';
       else if (sourceIncomplete && jobEmails.size) phase = 'Some sources unavailable. Results saved';
@@ -350,10 +388,11 @@ export async function processSearchJob(jobId, {
     }
     if (budgetReason && (scanAll || status !== 'completed')) log(budgetReason);
     log(phase);
-    await flush({ completedAt: new Date() });
+    await flush({ completedAt: new Date(), error: providerUnavailable?.message ?? null, errorCode: providerUnavailable?.code ?? null });
   } catch (error) {
     await verificationWork;
     const budgetEnded = error.code === 'SEARCH_BUDGET' || signal.aborted;
+    if (budgetEnded && await queueNextRound()) return true;
     if (!budgetEnded) logger.error({ code: error.code, message: error.message, jobId: String(jobId) }, 'Search job failed');
     const reachedAtLimit = budgetEnded && scanAll && targetReached();
     status = reachedAtLimit ? 'completed' : budgetEnded || jobEmails.size ? 'partial' : 'failed';
@@ -366,27 +405,33 @@ export async function processSearchJob(jobId, {
   }
 }
 
-export function queueSearchJob(jobId) {
+export function queueSearchJob(jobId, { resume = false } = {}) {
   const id = String(jobId);
   if (activeSearches.has(id)) return;
   activeSearches.add(id);
-  pendingSearches.push(jobId);
+  pendingSearches.push({ jobId, resume });
   runQueuedSearches();
+}
+
+export async function recoverSearchJobs({ store = getStore(), queue = queueSearchJob } = {}) {
+  for (const id of await store.pendingJobIds()) queue(id, { resume: true });
 }
 
 function runQueuedSearches() {
   while (pendingSearches.length && runningSearches < config.jobConcurrency) {
-    const jobId = pendingSearches.shift();
+    const { jobId, resume } = pendingSearches.shift();
     runningSearches += 1;
     setImmediate(async () => {
+      let continueSearch;
       try {
-        await processSearchJob(jobId);
+        continueSearch = await processSearchJob(jobId, { resume });
       } catch (error) {
         logger.error({ err: error, jobId: String(jobId) }, 'Unhandled background search error');
       } finally {
         activeSearches.delete(String(jobId));
         runningSearches -= 1;
-        runQueuedSearches();
+        if (continueSearch) queueSearchJob(jobId, { resume: true });
+        else runQueuedSearches();
       }
     });
   }

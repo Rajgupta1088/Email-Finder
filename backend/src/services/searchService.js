@@ -10,7 +10,7 @@ import { fintechDirectorySupports, findFintechWebsites } from './fintechDirector
 import { findOvertureWebsites, overtureLocation } from './overtureSearch.js';
 import { createSearchTransport, SearchProviderError } from './searchProviders.js';
 import { logger } from '../utils/logger.js';
-import { planSearchLocations } from './searchLocations.js';
+import { planSearchLocations, searchLocationKey } from './searchLocations.js';
 
 const braveEndpoint = 'https://api.search.brave.com/res/v1/web/search';
 
@@ -124,12 +124,18 @@ function makePlan(input, formula, settings) {
   return plan;
 }
 
-function geographicPlan(input, formula, settings) {
+function geographicPlan(input, formula, settings, previousLocations = []) {
   if (input.mode !== 'category' || (!input.state && !input.expandLocations)) return makePlan(input, formula, settings);
   const extraQueries = input.strategies?.length === 1 ? 0 : Math.floor(settings.searchMaxQueries / 3);
   const locationBudget = Math.min(settings.searchMaxRequests, settings.searchMaxQueries - extraQueries);
-  const extraLocations = input.expandLocations ? locationBudget - 1 : 0;
-  const locations = planSearchLocations(input, extraLocations);
+  const limit = input.expandLocations ? locationBudget : 1;
+  const excluded = new Set(input.expandLocations ? previousLocations.map(searchLocationKey) : []);
+  const candidates = planSearchLocations(input, limit + Number(Boolean(input.expandLocations)), excluded);
+  const locations = candidates.slice(0, limit);
+  const moreLocations = candidates.length > locations.length;
+  if (!locations.length) {
+    return { provider: settings.searchProvider, queries: [], locations, moreLocations, warnings: [] };
+  }
   let queriesLeft = settings.searchMaxQueries;
   const plans = locations.map((location, index) => {
     const plan = makePlan({ ...input, ...location }, formula, settings);
@@ -142,18 +148,21 @@ function geographicPlan(input, formula, settings) {
     }
     if (locations.length > 1) {
       const laterLocations = locations.length - index - 1;
-      queries = queries.slice(0, Math.min(index ? 2 : 3, queriesLeft - laterLocations));
+      const queryLimit = index || previousLocations.length ? 2 : location.city ? 3 : 1;
+      queries = queries.slice(0, Math.min(queryLimit, queriesLeft - laterLocations));
     }
     queriesLeft -= queries.length;
     return { ...plan, queries: queries.map(item => ({ ...item, location })) };
   });
   const initial = plans[0];
   const warnings = [...new Set(plans.flatMap(plan => plan.warnings))];
-  if (input.expandLocations && locations.length === 1) warnings.push('Automatic expansion found no additional cities within the country and search budget.');
-  return { ...initial, warnings, locations, queries: plans.flatMap(plan => plan.queries) };
+  if (input.expandLocations && locations.length === 1 && !moreLocations && !previousLocations.length) {
+    warnings.push('Automatic expansion found no additional cities within the country.');
+  }
+  return { ...initial, warnings, locations, moreLocations, queries: plans.flatMap(plan => plan.queries) };
 }
 
-export const previewSearch = (input, formula) => geographicPlan(input, formula, searchSettings(input, config));
+export const previewSearch = (input, formula, previousLocations) => geographicPlan(input, formula, searchSettings(input, config), previousLocations);
 
 export function requireSearchConfiguration(plan) {
   if (plan.provider === 'google' && plan.queries.some(query => !query.directUrl) &&
@@ -233,10 +242,12 @@ function publicResult(item) {
 
 export async function* searchWebsiteBatches(input, formula, {
   settings = config, event = async () => {}, lookupOverture = findOvertureWebsites, lookupFintech = findFintechWebsites,
-  targetReached = () => false, ...runtime
+  targetReached = () => false, previousLocations = [], ...runtime
 } = {}) {
   settings = searchSettings(input, settings);
-  const plan = geographicPlan(input, formula, settings);
+  const plan = geographicPlan(input, formula, settings, previousLocations);
+  const expanding = Boolean(input.mode === 'category' && input.expandLocations);
+  const { queries } = plan;
   await event({ type: 'plan', ...plan });
   if (plan.unsupported) throw new SearchProviderError('UNSUPPORTED_QUERY', plan.unsupported);
   if (input.mode === 'websites') {
@@ -262,16 +273,21 @@ export async function* searchWebsiteBatches(input, formula, {
   let announcedWikidata = false;
   let pageLimitHit = false;
   const remainingDirectoryBatches = [];
-  const remainingWebLocations = new Set(plan.queries.filter(item => item.location && !item.directory).map(item => item.location));
-  const expanding = (plan.locations?.length ?? 1) > 1;
+  const remainingWebLocations = new Set(queries.filter(item => item.location && !item.directory).map(item => item.location));
   const canSearchHere = () => !expanding || providerRequests < settings.searchMaxRequests - remainingWebLocations.size;
   let currentLocation;
+  async function switchLocation(location) {
+    if (!location || location === currentLocation) return;
+    const expanded = Boolean(currentLocation) || previousLocations.length > 0;
+    currentLocation = location;
+    await event({ type: 'location', location, expanded });
+  }
 
-  for (const item of plan.queries) {
+  for (const item of queries) {
     if (runtime.signal?.aborted) break;
     const locationChanged = item.location && item.location !== currentLocation;
     if (locationChanged) {
-      while (remainingDirectoryBatches.length && !runtime.signal?.aborted) yield remainingDirectoryBatches.shift();
+      while (!expanding && remainingDirectoryBatches.length && !runtime.signal?.aborted) yield remainingDirectoryBatches.shift();
       if (runtime.signal?.aborted || (currentLocation && targetReached())) break;
       remainingWebLocations.delete(item.location);
     }
@@ -280,11 +296,7 @@ export async function* searchWebsiteBatches(input, formula, {
       pageLimitHit = true;
       continue;
     }
-    if (locationChanged) {
-      const expanded = Boolean(currentLocation);
-      currentLocation = item.location;
-      await event({ type: 'location', location: currentLocation, expanded });
-    }
+    if (locationChanged) await switchLocation(item.location);
     const locationInput = currentLocation ? { ...input, ...currentLocation } : input;
     const websiteResult = item => {
       const website = publicResult(item);
@@ -345,7 +357,7 @@ export async function* searchWebsiteBatches(input, formula, {
       }
       succeeded = true;
       if (!finished) await event({ type: 'complete', item });
-      if (!item.directory && remainingDirectoryBatches.length && !runtime.signal?.aborted) yield remainingDirectoryBatches.shift();
+      if (!expanding && !item.directory && remainingDirectoryBatches.length && !runtime.signal?.aborted) yield remainingDirectoryBatches.shift();
     } catch (error) {
       if (runtime.signal?.aborted) break;
       if (item.directory) {
@@ -353,7 +365,7 @@ export async function* searchWebsiteBatches(input, formula, {
         await event({ type: 'failure', code: queryError.code, message: queryError.message });
       } else if (input.webResearch && error instanceof SearchProviderError && error.code !== 'UNSUPPORTED_QUERY') {
         providerError = error;
-        await event({ type: error.code === 'SEARCH_BUDGET' ? 'limit' : 'warning', message: error.message });
+        await event({ type: error.code === 'SEARCH_BUDGET' ? 'limit' : 'warning', code: error.code, message: error.message });
       } else if (error.code === 'UNSUPPORTED_QUERY') {
         queryError = error;
       } else if (directoryCompleted && error instanceof SearchProviderError && error.code !== 'SEARCH_BUDGET') {
@@ -368,7 +380,8 @@ export async function* searchWebsiteBatches(input, formula, {
     }
   }
   for (const batch of remainingDirectoryBatches) {
-    if (runtime.signal?.aborted) break;
+    if (runtime.signal?.aborted || (expanding && targetReached())) break;
+    await switchLocation(batch[0]?.location);
     yield batch;
   }
   if (providerError && !succeeded) throw providerError;

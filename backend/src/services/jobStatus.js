@@ -1,4 +1,5 @@
 const legacyWikidataNotice = 'Wikidata discovers official websites. Web-index strategies and search operators have limited coverage.';
+export const activeJobStatuses = ['queued', 'searching', 'discovering', 'extracting'];
 
 export function describeSearchJob(job) {
   if (job?.mode === 'category' && job.execution?.warnings?.includes(legacyWikidataNotice)) {

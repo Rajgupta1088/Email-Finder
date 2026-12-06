@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { processSearchJob } from '../src/services/jobService.js';
+import { processSearchJob, recoverSearchJobs } from '../src/services/jobService.js';
 import { config } from '../src/config.js';
 import { createSqliteStore } from '../src/services/sqliteStore.js';
 import { verificationProvider, verifyStoredEmails } from '../src/services/emailVerification.js';
@@ -89,9 +89,16 @@ test('resuming a job counts previously saved results toward the target', async t
   for (const { email, sourceUrl } of addresses(firstSite, 14, 'first')) {
     store.saveEmail({ ...input, email, normalizedEmail: email, sourceUrl }, job._id);
   }
+  const finished = store.createJob(input);
+  store.updateJob(finished._id, { status: 'partial', phase: 'Available sources exhausted' });
+  const removed = store.createJob(input);
+  store.removeJob(removed._id);
+  const queued = new Map();
+  await recoverSearchJobs({ store, queue: (id, options) => queued.set(id, options) });
+  assert.deepEqual([...queued], [[job._id, { resume: true }]]);
   async function* findBatches() { yield [{ url: firstSite }]; }
   const crawl = async url => ({ emails: addresses(url, 100, 'new'), failed: false });
-  await processSearchJob(job._id, { store, findBatches, crawl, resume: true });
+  await processSearchJob(job._id, { store, findBatches, crawl, ...queued.get(job._id) });
   const result = store.getJob(job._id);
   assert.equal(result.status, 'completed');
   assert.equal(result.startedAt, startedAt);

@@ -17,6 +17,8 @@ const cityLabel = city => city.name.normalize('NFD').replace(/(\p{Script=Latin})
 export const searchLocationOf = ({ country = '', state = '', city = '' } = {}) =>
   (country || state || city) ? { country, state, city } : undefined;
 
+export const searchLocationKey = ({ country, state, city }) => JSON.stringify([country || '', state || '', city || '']);
+
 const adminFile = readFileSync(new URL('../data/geonames-admin1.tsv', import.meta.url), 'utf8');
 for (const line of adminFile.trim().split(/\r?\n/)) {
   const [key, name, asciiName] = line.split('\t');
@@ -70,19 +72,21 @@ function distance(origin, candidate) {
   return Math.hypot((lon - originLon) * Math.cos(originLat * Math.PI / 180), lat - originLat);
 }
 
-export function planSearchLocations({ country = '', state = '', city = '' }, limit) {
+export function planSearchLocations({ country = '', state = '', city = '' }, limit, excluded = new Set()) {
   const code = countryCode(country.trim())?.toUpperCase();
   const records = citiesByCountry.get(code) || [];
   const states = statesByCountry.get(code) || new Map();
   const matched = matchSearchCity({ country, state, city })?.match;
   const region = findState(code, state) || states.get(matched?.adminCode);
   const start = { country, state: region?.name || state, city };
-  if (!limit || !records.length) return [start];
+  const locations = excluded.has(searchLocationKey(start)) ? [] : [start];
+  if (locations.length >= limit || !records.length) return locations;
 
   const otherStates = new Map();
   const regionalCities = [];
   const seen = new Set();
-  const cityKeys = localityAliases.find(group => group.includes(locationKey(city))) || [locationKey(city)];
+  const initialCity = locationKey(city);
+  const cityKeys = localityAliases.find(group => group.includes(initialCity)) || [initialCity];
   for (const candidate of records) {
     const name = locationKey(candidate.name);
     const key = `${candidate.adminCode}:${name}`;
@@ -96,14 +100,10 @@ export function planSearchLocations({ country = '', state = '', city = '' }, lim
       otherStates.get(candidate.adminCode).push(candidate);
     }
   }
-  const majorRegionalCities = regionalCities.filter(candidate => candidate.population >= 100_000);
   const origin = matched || regionalCities[0];
   const byDistance = (a, b) => distance(origin, a) - distance(origin, b) || b.population - a.population;
-  const sameState = (majorRegionalCities.length >= 2 ? majorRegionalCities : [...regionalCities]);
-  if (matched) sameState.sort(byDistance);
-  const localLimit = Math.min(2, limit - Number(otherStates.size > 0));
-  const alternatives = sameState.slice(0, localLimit);
-
+  if (matched) regionalCities.sort((a, b) =>
+    Number(b.population >= 100_000) - Number(a.population >= 100_000) || byDistance(a, b));
   const nearbyStates = [...otherStates.values()];
   if (origin) {
     for (const candidates of nearbyStates) {
@@ -117,17 +117,13 @@ export function planSearchLocations({ country = '', state = '', city = '' }, lim
     }
     nearbyStates.sort((a, b) => byDistance(a[0], b[0]));
   }
-  const additionalRegionalCities = regionalCities.filter(candidate => !alternatives.includes(candidate));
-  for (let index = 0; alternatives.length < limit; index += 1) {
-    const nextCities = nearbyStates.map(candidates => candidates[index]).filter(Boolean);
-    if (index > 0 || !nearbyStates.length) {
-      const city = additionalRegionalCities[index - Number(nearbyStates.length > 0)];
-      if (city) nextCities.push(city);
+  for (const cities of [regionalCities, ...nearbyStates]) {
+    for (const candidate of cities) {
+      const location = { country, state: states.get(candidate.adminCode).name, city: cityLabel(candidate) };
+      if (excluded.has(searchLocationKey(location))) continue;
+      locations.push(location);
+      if (locations.length >= limit) return locations;
     }
-    if (!nextCities.length) break;
-    alternatives.push(...nextCities.slice(0, limit - alternatives.length));
   }
-  return [start, ...alternatives.map(candidate => ({
-    country, state: states.get(candidate.adminCode).name, city: cityLabel(candidate)
-  }))];
+  return locations;
 }

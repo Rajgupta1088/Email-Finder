@@ -1,0 +1,14 @@
+$kind: http-request
+name: Continue Auto Finder search
+description: Requeues a partial Auto Finder job with location expansion and preserves its saved contacts. Returns 202 when queued, 404 for a missing job, and 409 for an ineligible job.
+order: 12500
+url: '{{base_url}}/search/000000000000000000000000/continue'
+method: POST
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("An unknown search cannot be continued", function () {
+        pm.response.to.have.status(404);
+        pm.expect(pm.response.json().error.message).to.equal("Search job not found");
+      });
