@@ -14,7 +14,8 @@ const verificationLabels = {
   verified: ['Verified', 'success'], invalid: ['Invalid', 'error'], catch_all: ['Catch-all', 'warning'],
   risky: ['Risky', 'warning'], unknown: ['Unknown', 'default'], unverified: ['Unverified', 'default']
 };
-const emailPageSize = 25;
+const emailPageSizes = [10, 25, 100, 200, 500, 1000];
+const deletionBatchSize = 25;
 
 export default function EmailResults() {
   const { jobId } = useParams();
@@ -22,6 +23,7 @@ export default function EmailResults() {
   const searchJobId = jobId || searchParams.get('jobId') || '';
   const [emails, setEmails] = useState([]);
   const [pagination, setPagination] = useState({ page: 1, pages: 1, total: 0 });
+  const [pageSize, setPageSize] = useState(25);
   const [search, setSearch] = useState('');
   const [categories, setCategories] = useState([]);
   const [category, setCategory] = useState('');
@@ -29,18 +31,20 @@ export default function EmailResults() {
   const [verificationStatus, setVerificationStatus] = useState('');
   const [verificationBatchSize, setVerificationBatchSize] = useState(8);
   const [verifying, setVerifying] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [selected, setSelected] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const activeCategory = searchJobId ? '' : category;
+  const processing = verifying || deleting;
 
   const refresh = useCallback(async signal => {
     setLoading(true);
     setError('');
     try {
       const { data } = await api.get('/emails', { signal, params: {
-        page: pagination.page, limit: emailPageSize, search: search || undefined, searchJobId: searchJobId || undefined,
+        page: pagination.page, limit: pageSize, search: search || undefined, searchJobId: searchJobId || undefined,
         category: activeCategory || undefined, emailType: emailType || undefined, verificationStatus: verificationStatus || undefined
       } });
       if (signal?.aborted) return;
@@ -53,7 +57,7 @@ export default function EmailResults() {
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
-  }, [activeCategory, emailType, pagination.page, search, searchJobId, verificationStatus]);
+  }, [activeCategory, emailType, pageSize, pagination.page, search, searchJobId, verificationStatus]);
 
   const refreshCategories = useCallback(async signal => {
     const { data } = await api.get('/emails/categories', { signal });
@@ -82,8 +86,9 @@ export default function EmailResults() {
 
   const categoryNames = useMemo(() => new Map(categories.map(name => [name.toLowerCase(), name])), [categories]);
 
-  const allOnPageSelected = emails.length > 0 && emails.every(item => selected.includes(item._id));
-  const selectedEmails = useMemo(() => emails.filter(item => selected.includes(item._id)), [emails, selected]);
+  const selectedIds = useMemo(() => new Set(selected), [selected]);
+  const allOnPageSelected = emails.length > 0 && emails.every(item => selectedIds.has(item._id));
+  const selectedEmails = useMemo(() => emails.filter(item => selectedIds.has(item._id)), [emails, selectedIds]);
   const selectedVerified = selectedEmails.filter(item => item.verification?.status === 'verified');
   const toggleAll = event => setSelected(event.target.checked ? emails.map(item => item._id) : []);
   const toggle = id => setSelected(value => value.includes(id) ? value.filter(item => item !== id) : [...value, id]);
@@ -159,17 +164,24 @@ export default function EmailResults() {
   };
 
   const deleteSelected = async () => {
-    if (!selected.length || !window.confirm(`Delete ${selected.length} selected email record(s)?`)) return;
+    if (processing || !selected.length || !window.confirm(`Delete ${selected.length} selected email record(s)?`)) return;
+    setDeleting(true);
     try {
-      const results = await Promise.allSettled(selected.map(id => api.delete(`/emails/${id}`)));
-      const deleted = results.filter(result => result.status === 'fulfilled').length;
+      let deleted = 0;
+      for (let offset = 0; offset < selected.length; offset += deletionBatchSize) {
+        const ids = selected.slice(offset, offset + deletionBatchSize);
+        const results = await Promise.allSettled(ids.map(id => api.delete(`/emails/${id}`)));
+        deleted += results.filter(result => result.status === 'fulfilled').length;
+      }
       await refresh();
       if (!searchJobId) await refreshCategories();
-      const failed = results.length - deleted;
+      const failed = selected.length - deleted;
       if (failed) setError(`Deleted ${deleted}; ${failed} record(s) could not be deleted.`);
       else setNotice(`${deleted} email record(s) deleted.`);
     } catch (err) {
       setError(errorMessage(err));
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -188,8 +200,8 @@ export default function EmailResults() {
       {notice && <Alert severity="success" onClose={() => setNotice('')}>{notice}</Alert>}
       <Card className="panel-card"><CardContent>
         <Box className="result-toolbar">
-          <TextField size="small" value={search} onChange={event => { setSearch(event.target.value); setPagination(value => ({ ...value, page: 1 })); }} placeholder="Filter email addresses" />
-          {!searchJobId && <FormControl size="small" sx={{ minWidth: 180 }}>
+          <TextField size="small" value={search} disabled={processing} onChange={event => { setSearch(event.target.value); setPagination(value => ({ ...value, page: 1 })); }} placeholder="Filter email addresses" />
+          {!searchJobId && <FormControl size="small" sx={{ minWidth: 180 }} disabled={processing}>
             <InputLabel id="email-category-label">Category</InputLabel>
             <Select labelId="email-category-label" label="Category" value={category}
               onChange={event => { setCategory(event.target.value); setPagination(value => ({ ...value, page: 1 })); }}>
@@ -198,8 +210,8 @@ export default function EmailResults() {
               {categories.map(name => <MenuItem key={name} value={name}>{name}</MenuItem>)}
             </Select>
           </FormControl>}
-          <FormControl size="small" sx={{ minWidth: 190 }}><InputLabel>Email type</InputLabel><Select label="Email type" value={emailType} onChange={event => { setEmailType(event.target.value); setPagination(value => ({ ...value, page: 1 })); }}><MenuItem value="">All email types</MenuItem><MenuItem value="gmail">Gmail only</MenuItem><MenuItem value="business">Business domain only</MenuItem></Select></FormControl>
-          <FormControl size="small" sx={{ minWidth: 170 }}><InputLabel>Verification</InputLabel>
+          <FormControl size="small" sx={{ minWidth: 190 }} disabled={processing}><InputLabel>Email type</InputLabel><Select label="Email type" value={emailType} onChange={event => { setEmailType(event.target.value); setPagination(value => ({ ...value, page: 1 })); }}><MenuItem value="">All email types</MenuItem><MenuItem value="gmail">Gmail only</MenuItem><MenuItem value="business">Business domain only</MenuItem></Select></FormControl>
+          <FormControl size="small" sx={{ minWidth: 170 }} disabled={processing}><InputLabel>Verification</InputLabel>
             <Select label="Verification" value={verificationStatus} onChange={event => { setVerificationStatus(event.target.value); setPagination(value => ({ ...value, page: 1 })); }}>
               <MenuItem value="">All statuses</MenuItem>
               {Object.entries(verificationLabels).map(([status, [label]]) => <MenuItem key={status} value={status}>{label}</MenuItem>)}
@@ -210,8 +222,9 @@ export default function EmailResults() {
         <Box className="selection-actions">
           <Typography variant="body2" color="text.secondary">{selected.length} selected</Typography>
           <Button size="small" disabled={!selectedVerified.length} onClick={() => copy(selectedVerified)} startIcon={<ContentCopyRoundedIcon />}>Copy selected verified</Button>
-          <Button size="small" disabled={!selected.length || verifying} onClick={verifySelected}>{verifying ? 'Verifying…' : 'Verify selected'}</Button>
-          <Button size="small" color="error" disabled={!selected.length || verifying} onClick={deleteSelected} startIcon={<DeleteOutlineRoundedIcon />}>Delete selected</Button>
+          <Button size="small" disabled={!selected.length || loading || processing} onClick={verifySelected}>{verifying ? 'Verifying…' : 'Verify selected'}</Button>
+          <Button size="small" color="error" disabled={!selected.length || loading || processing} onClick={deleteSelected}
+            startIcon={<DeleteOutlineRoundedIcon />}>{deleting ? 'Deleting…' : 'Delete selected'}</Button>
         </Box>
         {loading ? <Box className="center-state"><CircularProgress /></Box> : emails.length ? <TableContainer>
           <Table className="email-table">
@@ -224,7 +237,7 @@ export default function EmailResults() {
                 const searchLocation = [...new Set([item.searchLocation?.city, item.searchLocation?.state, item.searchLocation?.country].filter(Boolean))].join(', ');
                 const [label, color] = verificationLabels[verification?.status] || verificationLabels.unverified;
                 return <TableRow hover key={item._id} onClick={() => toggle(item._id)} className="email-row">
-                  <TableCell padding="checkbox"><Checkbox checked={selected.includes(item._id)} onClick={event => event.stopPropagation()} /></TableCell>
+                  <TableCell padding="checkbox"><Checkbox checked={selectedIds.has(item._id)} onClick={event => event.stopPropagation()} /></TableCell>
                   <TableCell><a className="email-link" href={`mailto:${item.email}`} onClick={event => event.stopPropagation()}>{item.email}</a></TableCell>
                   <TableCell className="email-category-cell">{categoryLabel}</TableCell>
                   <TableCell><Chip size="small" label={label} color={color} />
@@ -244,7 +257,25 @@ export default function EmailResults() {
             </TableBody>
           </Table>
         </TableContainer> : <Box className="empty-state"><Typography>{search || activeCategory || emailType || verificationStatus ? 'No emails match your filters.' : 'No emails discovered yet.'}</Typography></Box>}
-        {pagination.pages > 1 && <Box className="pagination-row"><Button disabled={pagination.page <= 1} onClick={() => setPagination(value => ({ ...value, page: value.page - 1 }))}>Previous</Button><Typography variant="body2">Page {pagination.page} of {pagination.pages}</Typography><Button disabled={pagination.page >= pagination.pages} onClick={() => setPagination(value => ({ ...value, page: value.page + 1 }))}>Next</Button></Box>}
+        <Box className="pagination-row">
+          <FormControl size="small" sx={{ minWidth: 135 }} disabled={loading || processing}>
+            <InputLabel id="email-page-size-label">Rows per page</InputLabel>
+            <Select labelId="email-page-size-label" label="Rows per page" value={pageSize} onChange={event => {
+              setPageSize(Number(event.target.value));
+              setPagination(value => ({ ...value, page: 1 }));
+              setSelected([]);
+            }}>
+              {emailPageSizes.map(size => <MenuItem key={size} value={size}>{size}</MenuItem>)}
+            </Select>
+          </FormControl>
+          {pagination.total > 0 && <Stack direction="row" spacing={1} alignItems="center">
+            <Button disabled={loading || processing || pagination.page <= 1}
+              onClick={() => setPagination(value => ({ ...value, page: value.page - 1 }))}>Previous</Button>
+            <Typography variant="body2" whiteSpace="nowrap" aria-live="polite">Page {pagination.page} of {pagination.pages}</Typography>
+            <Button disabled={loading || processing || pagination.page >= pagination.pages}
+              onClick={() => setPagination(value => ({ ...value, page: value.page + 1 }))}>Next</Button>
+          </Stack>}
+        </Box>
       </CardContent></Card>
       <Typography variant="caption" color="text.secondary">Verification shows the receiving server’s response at the time of the check.</Typography>
     </Stack>

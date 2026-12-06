@@ -53,7 +53,7 @@ router.get('/', async (req, res, next) => {
     if (req.query.contactScope !== undefined) return res.status(400).json({ success: false, error: { message: 'Contact scope filter has been removed' } });
     if (!validVerificationStatus(req.query.verificationStatus)) return res.status(400).json({ success: false, error: { message: 'Invalid verification status filter' } });
     const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
-    const limit = Math.min(500, Math.max(1, Number.parseInt(req.query.limit, 10) || 100));
+    const limit = Math.min(1000, Math.max(1, Number.parseInt(req.query.limit, 10) || 100));
     if (req.query.searchJobId && !isValidObjectId(req.query.searchJobId)) return res.status(400).json({ success: false, error: { message: 'Invalid search job id' } });
     const store = getStore();
     const filter = readEmailFilter(req.query);
