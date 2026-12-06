@@ -231,6 +231,26 @@ test('location expansion searches further cities and states only while the targe
   }
 });
 
+test('scan-all expansion reserves requests for later states', async t => {
+  const fixture = await provider(t, url => {
+    const query = url.searchParams.get('q');
+    return { body: { results: [{ url: query.includes('Jaipur') ? resultB : 'ftp://ignored.test/' }] } };
+  });
+  Object.assign(fixture.runtime.settings, { overtureEnabled: false, searchMaxQueries: 12, searchMaxRequests: 8 });
+  const { job, store } = await runJob(t, fixture.runtime, {
+    mode: 'category', country: 'India', state: 'Uttar Pradesh', city: 'Ghaziabad', webResearch: true,
+    targetBasis: 'published', targetEmails: 1, expandLocations: true, scanAll: true
+  });
+  const searched = job.execution.locationsSearched;
+  assert.equal(fixture.requests.length, 8);
+  assert.ok(fixture.requests.every(({ url }) => url.searchParams.get('pageno') === '1'));
+  assert.deepEqual(searched.slice(0, 3).map(location => location.state), Array(3).fill('Uttar Pradesh'));
+  assert.ok(searched.every(location => location.country === 'India'));
+  const { emails } = store.listEmails({ searchJobId: job._id, forJob: true, page: 1, limit: 10 });
+  assert.deepEqual(emails[0].searchLocation, { country: 'India', state: 'Rajasthan', city: 'Jaipur' });
+  assert.equal(job.status, 'completed');
+});
+
 test('scan-all category jobs follow result pages beyond the ordinary per-query cap', async t => {
   const fixture = await provider(t, url => {
     const page = Number(url.searchParams.get('pageno'));

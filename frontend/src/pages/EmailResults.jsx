@@ -14,6 +14,7 @@ const verificationLabels = {
   verified: ['Verified', 'success'], invalid: ['Invalid', 'error'], catch_all: ['Catch-all', 'warning'],
   risky: ['Risky', 'warning'], unknown: ['Unknown', 'default'], unverified: ['Unverified', 'default']
 };
+const emailPageSize = 25;
 
 export default function EmailResults() {
   const { jobId } = useParams();
@@ -38,12 +39,14 @@ export default function EmailResults() {
     setLoading(true);
     setError('');
     try {
-      const path = searchJobId ? `/search/${searchJobId}/emails` : '/emails';
-      const { data } = await api.get(path, { signal, params: { page: pagination.page, limit: 100, search: search || undefined,
-        category: activeCategory || undefined, emailType: emailType || undefined, verificationStatus: verificationStatus || undefined } });
+      const { data } = await api.get('/emails', { signal, params: {
+        page: pagination.page, limit: emailPageSize, search: search || undefined, searchJobId: searchJobId || undefined,
+        category: activeCategory || undefined, emailType: emailType || undefined, verificationStatus: verificationStatus || undefined
+      } });
       if (signal?.aborted) return;
       setEmails(data.data.emails);
-      setPagination(data.data.pagination);
+      const { page, pages, total } = data.data.pagination;
+      setPagination({ page: Math.min(page, Math.max(1, pages)), pages, total });
       setSelected([]);
     } catch (err) {
       if (!signal?.aborted) setError(errorMessage(err));
@@ -77,19 +80,7 @@ export default function EmailResults() {
     }).catch(() => {});
   }, []);
 
-  const categoryGroups = useMemo(() => {
-    const names = new Map(categories.map(name => [name.toLowerCase(), name]));
-    const groups = new Map();
-    for (const item of emails) {
-      const labels = activeCategory ? [activeCategory] : item.categories?.length ? item.categories : [item.category || ''];
-      for (const label of labels) {
-        const key = label.toLowerCase();
-        if (!groups.has(key)) groups.set(key, { key, name: names.get(key) || label || 'Uncategorized', items: [] });
-        groups.get(key).items.push(item);
-      }
-    }
-    return [...groups.values()].sort((a, b) => a.name.localeCompare(b.name));
-  }, [activeCategory, categories, emails]);
+  const categoryNames = useMemo(() => new Map(categories.map(name => [name.toLowerCase(), name])), [categories]);
 
   const allOnPageSelected = emails.length > 0 && emails.every(item => selected.includes(item._id));
   const selectedEmails = useMemo(() => emails.filter(item => selected.includes(item._id)), [emails, selected]);
@@ -224,16 +215,18 @@ export default function EmailResults() {
         </Box>
         {loading ? <Box className="center-state"><CircularProgress /></Box> : emails.length ? <TableContainer>
           <Table className="email-table">
-            <TableHead><TableRow><TableCell padding="checkbox"><Checkbox checked={allOnPageSelected} indeterminate={selected.length > 0 && !allOnPageSelected} onChange={toggleAll} /></TableCell><TableCell>Email address</TableCell><TableCell>Verification</TableCell><TableCell>Source</TableCell></TableRow></TableHead>
-            {categoryGroups.map(group => <TableBody key={group.key}>
-              <TableRow className="email-category-row"><TableCell component="th" scope="rowgroup" colSpan={4}>{group.name}</TableCell></TableRow>
-              {group.items.map(item => {
+            <TableHead><TableRow><TableCell padding="checkbox"><Checkbox checked={allOnPageSelected} indeterminate={selected.length > 0 && !allOnPageSelected} onChange={toggleAll} /></TableCell><TableCell>Email address</TableCell><TableCell>Category</TableCell><TableCell>Verification</TableCell><TableCell>Source</TableCell></TableRow></TableHead>
+            <TableBody>
+              {emails.map(item => {
+                const labels = item.categories?.length ? item.categories : [item.category || 'Uncategorized'];
+                const categoryLabel = labels.map(label => categoryNames.get(label.toLowerCase()) || label).join(', ');
                 const verification = item.verification;
                 const searchLocation = [...new Set([item.searchLocation?.city, item.searchLocation?.state, item.searchLocation?.country].filter(Boolean))].join(', ');
                 const [label, color] = verificationLabels[verification?.status] || verificationLabels.unverified;
                 return <TableRow hover key={item._id} onClick={() => toggle(item._id)} className="email-row">
                   <TableCell padding="checkbox"><Checkbox checked={selected.includes(item._id)} onClick={event => event.stopPropagation()} /></TableCell>
                   <TableCell><a className="email-link" href={`mailto:${item.email}`} onClick={event => event.stopPropagation()}>{item.email}</a></TableCell>
+                  <TableCell className="email-category-cell">{categoryLabel}</TableCell>
                   <TableCell><Chip size="small" label={label} color={color} />
                     {verification?.domainValidated && <Typography variant="caption" color="text.secondary" display="block">Mail routing found</Typography>}
                     {verification && <Typography variant="caption" color="text.secondary" display="block">
@@ -248,7 +241,7 @@ export default function EmailResults() {
                   </TableCell>
                 </TableRow>;
               })}
-            </TableBody>)}
+            </TableBody>
           </Table>
         </TableContainer> : <Box className="empty-state"><Typography>{search || activeCategory || emailType || verificationStatus ? 'No emails match your filters.' : 'No emails discovered yet.'}</Typography></Box>}
         {pagination.pages > 1 && <Box className="pagination-row"><Button disabled={pagination.page <= 1} onClick={() => setPagination(value => ({ ...value, page: value.page - 1 }))}>Previous</Button><Typography variant="body2">Page {pagination.page} of {pagination.pages}</Typography><Button disabled={pagination.page >= pagination.pages} onClick={() => setPagination(value => ({ ...value, page: value.page + 1 }))}>Next</Button></Box>}

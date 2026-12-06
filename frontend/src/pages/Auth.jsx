@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState } from 'react';
-import { Alert, Box, Button, Card, CardContent, Chip, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, IconButton, InputAdornment, Stack, TextField, Typography } from '@mui/material';
+import { Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogContentText, DialogTitle, IconButton } from '@mui/material';
 import ArrowForwardRoundedIcon from '@mui/icons-material/ArrowForwardRounded';
 import BoltRoundedIcon from '@mui/icons-material/BoltRounded';
 import GitHubIcon from '@mui/icons-material/GitHub';
@@ -9,23 +9,12 @@ import PieChartRoundedIcon from '@mui/icons-material/PieChartRounded';
 import TrendingUpRoundedIcon from '@mui/icons-material/TrendingUpRounded';
 import VisibilityRoundedIcon from '@mui/icons-material/VisibilityRounded';
 import VisibilityOffRoundedIcon from '@mui/icons-material/VisibilityOffRounded';
-import { Navigate, Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { Navigate, Outlet, useLocation } from 'react-router-dom';
 import { api, errorMessage } from '../api.js';
 import './login.css';
 
 const Auth = createContext(null);
 export const useAuth = () => useContext(Auth);
-
-function PasswordField({ label, ...props }) {
-  const [visible, setVisible] = useState(false);
-  return <TextField {...props} label={label} type={visible ? 'text' : 'password'}
-    InputProps={{ endAdornment: <InputAdornment position="end">
-      <IconButton type="button" edge="end" aria-label={(visible ? 'Hide ' : 'Show ') + label.toLowerCase()}
-        onMouseDown={event => event.preventDefault()} onClick={() => setVisible(value => !value)}>
-        {visible ? <VisibilityOffRoundedIcon /> : <VisibilityRoundedIcon />}
-      </IconButton>
-    </InputAdornment> }} />;
-}
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(undefined);
@@ -42,7 +31,6 @@ export function AuthProvider({ children }) {
   }, []);
   return <Auth.Provider value={{ user, setUser }}>{children}</Auth.Provider>;
 }
-
 export function SignInRequired() {
   const { user } = useAuth();
   const location = useLocation();
@@ -52,13 +40,12 @@ export function SignInRequired() {
 
 export function Login() {
   const { user, setUser } = useAuth();
-  const navigate = useNavigate();
   const location = useLocation();
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [help, setHelp] = useState('');
-  if (user) return <Navigate to="/" replace />;
+  if (user) return <Navigate to={location.state?.from || '/'} replace />;
   async function submit(event) {
     event.preventDefault();
     setBusy(true);
@@ -69,7 +56,6 @@ export function Login() {
         email: form.get('email'), password: form.get('password'), rememberMe: form.has('rememberMe')
       });
       setUser(data.data);
-      navigate(location.state?.from || '/', { replace: true });
     } catch (err) { setError(errorMessage(err)); }
     finally { setBusy(false); }
   }
@@ -136,72 +122,4 @@ export function Login() {
       <DialogActions><Button onClick={() => setHelp('')}>Close</Button></DialogActions>
     </Dialog>
   </main>;
-}
-
-export function Users() {
-  const { user } = useAuth();
-  const [accounts, setAccounts] = useState([]);
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [formVersion, setFormVersion] = useState(0);
-  useEffect(() => {
-    if (user?.role !== 'superadmin') return;
-    api.get('/auth/users').then(({ data }) => setAccounts(data.data)).catch(err => setError(errorMessage(err)));
-  }, [user]);
-  if (user?.role !== 'superadmin') return <Navigate to="/" replace />;
-  async function submit(event) {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const { email, password, confirmation } = Object.fromEntries(new FormData(form));
-    setNotice('');
-    setError('');
-    if (password !== confirmation) return setError('Passwords must match.');
-    setBusy(true);
-    try {
-      const { data } = await api.post('/auth/users', { email, password });
-      setAccounts(items => [...items, data.data]);
-      setNotice('Account created for ' + data.data.email + '.');
-      setFormVersion(version => version + 1);
-    } catch (err) { setError(errorMessage(err)); }
-    finally { setBusy(false); }
-  }
-  async function assignEmail(event, id) {
-    event.preventDefault();
-    const email = new FormData(event.currentTarget).get('email');
-    setNotice('');
-    setError('');
-    setBusy(true);
-    try {
-      const { data } = await api.patch('/auth/users/email', { id, email });
-      setAccounts(items => items.map(account => account.id === id ? data.data : account));
-      setNotice('Login email saved for ' + data.data.email + '.');
-    } catch (err) { setError(errorMessage(err)); }
-    finally { setBusy(false); }
-  }
-  return <Stack spacing={3} maxWidth={720}>
-    <Typography variant="h4">User Management</Typography>
-    {error && <Alert severity="error">{error}</Alert>}
-    {notice && <Alert severity="success">{notice}</Alert>}
-    <Card><CardContent><Stack key={formVersion} component="form" spacing={2} onSubmit={submit}>
-      <Typography variant="h6">Add user</Typography>
-      <TextField name="email" type="email" label="Email address" required inputProps={{ maxLength: 254 }} />
-      <PasswordField name="password" label="Password" autoComplete="new-password" required helperText="At least 12 characters" inputProps={{ minLength: 12, maxLength: 128 }} />
-      <PasswordField name="confirmation" label="Confirm password" autoComplete="new-password" required inputProps={{ maxLength: 128 }} />
-      <Button type="submit" variant="contained" sx={{ alignSelf: 'flex-start' }} disabled={busy}>Create user</Button>
-    </Stack></CardContent></Card>
-    <Card><CardContent><Stack spacing={1.5}>
-      <Typography variant="h6">Accounts</Typography>
-      {[...accounts].sort((a, b) => (a.email || a.legacyUsername).localeCompare(b.email || b.legacyUsername)).map(account => <Stack key={account.id} spacing={1}>
-        <Stack direction="row" spacing={1} justifyContent="space-between">
-          <Typography sx={{ overflowWrap: 'anywhere' }}>{account.email || account.legacyUsername}</Typography>
-          <Chip size="small" label={account.role === 'superadmin' ? 'Super Admin' : 'User'} />
-        </Stack>
-        {!account.email && <Stack component="form" direction={{ xs: 'column', sm: 'row' }} spacing={1} onSubmit={event => assignEmail(event, account.id)}>
-          <TextField name="email" type="email" size="small" label="Login email" required inputProps={{ maxLength: 254 }} />
-          <Button type="submit" variant="outlined" disabled={busy}>Set login email</Button>
-        </Stack>}
-      </Stack>)}
-    </Stack></CardContent></Card>
-  </Stack>;
 }

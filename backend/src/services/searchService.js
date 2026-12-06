@@ -126,9 +126,11 @@ function makePlan(input, formula, settings) {
 
 function geographicPlan(input, formula, settings) {
   if (input.mode !== 'category' || (!input.state && !input.expandLocations)) return makePlan(input, formula, settings);
-  const extraLocations = input.expandLocations ? Math.min(5, Math.floor(settings.searchMaxQueries / 2)) : 0;
+  const extraQueries = input.strategies?.length === 1 ? 0 : Math.floor(settings.searchMaxQueries / 3);
+  const locationBudget = Math.min(settings.searchMaxRequests, settings.searchMaxQueries - extraQueries);
+  const extraLocations = input.expandLocations ? locationBudget - 1 : 0;
   const locations = planSearchLocations(input, extraLocations);
-  const initialBudget = Math.max(1, settings.searchMaxQueries - (locations.length - 1) * 2);
+  let queriesLeft = settings.searchMaxQueries;
   const plans = locations.map((location, index) => {
     const plan = makePlan({ ...input, ...location }, formula, settings);
     let queries = plan.queries;
@@ -138,8 +140,12 @@ function geographicPlan(input, formula, settings) {
       const preferred = [web, directory].filter(Boolean);
       queries = [...preferred, ...queries.filter(item => !preferred.includes(item))];
     }
-    const budget = index ? Math.min(2, settings.searchMaxQueries - initialBudget - 2 * (index - 1)) : initialBudget;
-    return { ...plan, location, queries: queries.slice(0, budget).map(item => ({ ...item, location })) };
+    if (locations.length > 1) {
+      const laterLocations = locations.length - index - 1;
+      queries = queries.slice(0, Math.min(index ? 2 : 3, queriesLeft - laterLocations));
+    }
+    queriesLeft -= queries.length;
+    return { ...plan, queries: queries.map(item => ({ ...item, location })) };
   });
   const initial = plans[0];
   const warnings = [...new Set(plans.flatMap(plan => plan.warnings))];
@@ -244,7 +250,11 @@ export async function* searchWebsiteBatches(input, formula, {
     }
     return;
   }
-  const get = createSearchTransport(settings, { event, ...runtime });
+  let providerRequests = 0;
+  const get = createSearchTransport(settings, { ...runtime, event(entry) {
+    if (entry.type === 'request') providerRequests += 1;
+    return event(entry);
+  } });
   let queryError;
   let providerError;
   let succeeded = false;
@@ -252,18 +262,29 @@ export async function* searchWebsiteBatches(input, formula, {
   let announcedWikidata = false;
   let pageLimitHit = false;
   const remainingDirectoryBatches = [];
+  const remainingWebLocations = new Set(plan.queries.filter(item => item.location && !item.directory).map(item => item.location));
+  const expanding = (plan.locations?.length ?? 1) > 1;
+  const canSearchHere = () => !expanding || providerRequests < settings.searchMaxRequests - remainingWebLocations.size;
   let currentLocation;
 
   for (const item of plan.queries) {
     if (runtime.signal?.aborted) break;
-    if (item.location && item.location !== currentLocation) {
+    const locationChanged = item.location && item.location !== currentLocation;
+    if (locationChanged) {
       while (remainingDirectoryBatches.length && !runtime.signal?.aborted) yield remainingDirectoryBatches.shift();
       if (runtime.signal?.aborted || (currentLocation && targetReached())) break;
+      remainingWebLocations.delete(item.location);
+    }
+    if (!item.directory && providerError) continue;
+    if (!item.directory && !canSearchHere()) {
+      pageLimitHit = true;
+      continue;
+    }
+    if (locationChanged) {
       const expanded = Boolean(currentLocation);
       currentLocation = item.location;
       await event({ type: 'location', location: currentLocation, expanded });
     }
-    if (providerError && !item.directory) continue;
     const locationInput = currentLocation ? { ...input, ...currentLocation } : input;
     const websiteResult = item => {
       const website = publicResult(item);
@@ -311,13 +332,14 @@ export async function* searchWebsiteBatches(input, formula, {
           if (settings.searchProvider !== 'google' && signature && signatures.has(signature)) break;
           if (signature) signatures.add(signature);
           await event({ type: 'page', resultCount: page.resultCount, message: page.warning, providerPage: true });
-          if (!page.next || index + 1 >= pageLimit) {
+          const pageCapped = index + 1 >= pageLimit || !canSearchHere();
+          if (!page.next || pageCapped) {
             if (page.next) pageLimitHit = true;
             await event({ type: 'complete', item });
             finished = true;
           }
           if (websites.length) yield websites;
-          if (!page.next) break;
+          if (!page.next || pageCapped) break;
           cursor = page.next;
         }
       }

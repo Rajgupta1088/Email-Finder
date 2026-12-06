@@ -66,7 +66,7 @@ body { min-width: 320px; }
 .progress-stats strong { font-size: 20px; color: #1c2740; }
 .progress-stats span { font-size: 11px; color: #818ba0; }
 .result-toolbar { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-bottom: 14px; }
-.email-category-row th { background: #f5f7fc; font-weight: 700; overflow-wrap: anywhere; }
+.email-category-cell { overflow-wrap: anywhere; }
 .result-toolbar .MuiTextField-root { min-width: 250px; }
 .selection-actions { display: flex; align-items: center; gap: 8px; padding: 9px 0; border-top: 1px solid #edf0f5; }
 .email-link { color: #27324a; font-weight: 550; text-decoration: none; }

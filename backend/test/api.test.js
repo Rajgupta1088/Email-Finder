@@ -48,6 +48,41 @@ test('only Super Admin can create a user and sign-out revokes access', async () 
   assert.equal((await fetch(baseUrl + '/auth/me', { headers: userHeaders })).status, 401);
 });
 
+test('bulk account deletion protects Super Admin and revokes deleted users’ access', async () => {
+  const usersUrl = baseUrl + '/auth/users';
+  const loginUrl = baseUrl + '/auth/login';
+  const headers = { 'Content-Type': 'application/json', 'X-Finder-Request': '1' };
+  const credentials = ['bulk-one@example.test', 'bulk-two@example.test'].map(email =>
+    JSON.stringify({ email, password: 'test-only-password-42' }));
+  const ids = [];
+  for (const body of credentials) {
+    const response = await request(usersUrl, { method: 'POST', headers, body });
+    assert.equal(response.status, 201);
+    ids.push((await response.json()).data.id);
+  }
+  const loggedIn = await fetch(loginUrl, { method: 'POST', headers, body: credentials[0] });
+  assert.equal(loggedIn.status, 200);
+  const cookie = loggedIn.headers.get('set-cookie').split(';')[0];
+  const remove = ids => ({ method: 'DELETE', headers, body: JSON.stringify({ ids }) });
+  assert.equal((await fetch(usersUrl, remove(ids))).status, 401);
+  const userRemoval = remove(ids);
+  assert.equal((await fetch(usersUrl, { ...userRemoval, headers: { ...headers, cookie } })).status, 403);
+  assert.equal((await request(usersUrl, remove([]))).status, 400);
+  assert.equal((await request(usersUrl, remove(['superadmin', ...ids]))).status, 403);
+  const beforeDeletion = (await (await request(usersUrl)).json()).data;
+  assert.ok(ids.every(id => beforeDeletion.some(account => account.id === id)));
+
+  const response = await request(usersUrl, remove([...ids, ids[0]]));
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).data, { deleted: 2 });
+  const remaining = (await (await request(usersUrl)).json()).data;
+  assert.ok(remaining.some(account => account.role === 'superadmin'));
+  assert.ok(!remaining.some(account => ids.includes(account.id)));
+  assert.equal((await fetch(baseUrl + '/auth/me', { headers: { cookie } })).status, 401);
+  assert.equal((await fetch(loginUrl, { method: 'POST', headers, body: credentials[0] })).status, 401);
+  assert.deepEqual((await (await request(usersUrl, remove(ids))).json()).data, { deleted: 0 });
+});
+
 test('API returns a structured 404 for unknown routes', async () => {
   const response = await request(`${baseUrl}/not-a-route`);
   assert.equal(response.status, 404);

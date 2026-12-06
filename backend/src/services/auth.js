@@ -26,7 +26,9 @@ const credentials = z.object({
   password: z.string().min(12).max(128)
 });
 const loginCredentials = credentials.extend({ rememberMe: z.boolean().optional().default(true) });
-const emailAssignment = z.object({ id: z.string().min(1).max(80), email: emailAddress });
+const accountId = z.string().min(1).max(80);
+const emailAssignment = z.object({ id: accountId, email: emailAddress });
+const accountDeletion = z.object({ ids: z.array(accountId).min(1) });
 const adminAccountId = 'superadmin';
 const defaultAdminEmail = 'admin@emailmarketing.test';
 
@@ -118,6 +120,16 @@ export async function initializeAuth() {
     close: () => database?.close(),
     list: () => collection ? collection.find({}, { projection: { _id: 0, username: 1, email: 1, role: 1 } }).sort({ email: 1, username: 1 }).toArray()
       : database.prepare('SELECT username, email, role FROM users ORDER BY email, username').all(),
+    async deleteUsers(ids) {
+      if (collection) {
+        const username = { $in: ids };
+        if (await collection.findOne({ username, role: { $ne: 'user' } }, { projection: { _id: 1 } })) return null;
+        return (await collection.deleteMany({ username, role: 'user' })).deletedCount;
+      }
+      const placeholders = ids.map(() => '?').join(', ');
+      if (database.prepare(`SELECT 1 FROM users WHERE username IN (${placeholders}) AND role <> 'user'`).get(...ids)) return null;
+      return database.prepare(`DELETE FROM users WHERE username IN (${placeholders}) AND role = 'user'`).run(...ids).changes;
+    },
     async start(id, username) {
       const expiry = Date.now()+lifetime;
       if (sessions) await sessions.insertOne({_id:id,username,expires:new Date(expiry)});
@@ -204,6 +216,18 @@ authRoutes.post('/users',requireUser,requireAdmin,async (req,res,next)=>{
     if(!await authStore.insert(user)) return deny(res,409,'This email is already assigned to an account.');
     res.status(201).json({success:true,data:managedUser(user)});
   } catch(error){next(error);}
+});
+authRoutes.delete('/users', requireUser, requireAdmin, async (req, res, next) => {
+  try {
+    const { ids } = accountDeletion.parse(req.body);
+    const uniqueIds = [...new Set(ids)];
+    const protectedMessage = 'Super Admin accounts cannot be deleted.';
+    if (uniqueIds.includes(adminAccountId) || uniqueIds.includes(req.user.username)) return deny(res, 403, protectedMessage);
+    // Sessions resolve the account on each request, so deletion immediately removes access.
+    const deleted = await authStore.deleteUsers(uniqueIds);
+    if (deleted === null) return deny(res, 403, protectedMessage);
+    res.json({ success: true, data: { deleted } });
+  } catch (error) { next(error); }
 });
 authRoutes.patch('/users/email', requireUser, requireAdmin, async (req, res, next) => {
   try {

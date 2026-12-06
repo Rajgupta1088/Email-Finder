@@ -26,7 +26,7 @@ export default function Finder() {
   const navigate = useNavigate();
   const [mode, setMode] = useState('category');
   const [form, setForm] = useState({ category: '', country: '', state: '', city: '', formula: '', formulaCountry: '',
-    targetEmails: 100, categoryTarget: '100', emailType: 'business', scanAll: true, expandLocations: true, formulaDomains: [], strategies: [],
+    targetEmails: 100, categoryTarget: '100', emailType: 'business', scanAll: false, expandLocations: true, formulaDomains: [], strategies: [],
     googleQuery: '', googleEmailType: 'all', websiteUrls: '', websiteEmailType: 'all', researchFormula: null, researchText: '' });
   const [job, setJob] = useState(null);
   const [error, setError] = useState('');
@@ -213,9 +213,9 @@ export default function Finder() {
                   onChange={change(emailTypeKey)}><MenuItem value="business">Business domains</MenuItem><MenuItem value="all">All domains</MenuItem><MenuItem value="gmail">Gmail only</MenuItem></Select></FormControl>}
               </Box>
               {categoryMode && <Stack>
-                <FormControlLabel label="Expand to more cities and states if needed" control={<Checkbox checked={form.expandLocations}
+                <FormControlLabel label="Search more cities and states in this country if the target is short" control={<Checkbox checked={form.expandLocations}
                   onChange={event => setForm(value => ({ ...value, expandLocations: event.target.checked }))} />} />
-                <FormControlLabel label="Scan all available results" control={<Checkbox checked={form.scanAll}
+                <FormControlLabel label="Keep scanning the current location after reaching the target" control={<Checkbox checked={form.scanAll}
                   onChange={event => setForm(value => ({ ...value, scanAll: event.target.checked }))} />} />
               </Stack>}
               <Button type="submit" variant="contained" size="large" startIcon={submitting ? <CircularProgress size={18} color="inherit" /> : <SearchRoundedIcon />}

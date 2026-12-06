@@ -2,8 +2,9 @@ import { lazy, Suspense } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { Box, CircularProgress } from '@mui/material';
 import AppShell from './components/AppShell.jsx';
-import { AuthProvider, Login, SignInRequired, Users } from './pages/Auth.jsx';
+import { AuthProvider, Login, SignInRequired } from './pages/Auth.jsx';
 
+const Users = lazy(() => import('./pages/Users.jsx'));
 const Dashboard = lazy(() => import('./pages/Dashboard.jsx'));
 const Finder = lazy(() => import('./pages/Finder.jsx'));
 const History = lazy(() => import('./pages/History.jsx'));
@@ -17,7 +18,7 @@ export default function App() {
       <Route path="login" element={<Login />} />
       <Route element={<SignInRequired />}>
       <Route element={<AppShell />}>
-        <Route path="users" element={<Users />} />
+        <Route path="users" element={<Suspense fallback={<Box className="center-state"><CircularProgress /></Box>}><Users /></Suspense>} />
         <Route index element={<Suspense fallback={<Box className="center-state"><CircularProgress /></Box>}><Dashboard /></Suspense>} />
         <Route path="finder" element={<Suspense fallback={<Box className="center-state"><CircularProgress /></Box>}><Finder /></Suspense>} />
         <Route path="history" element={<Suspense fallback={<Box className="center-state"><CircularProgress /></Box>}><History /></Suspense>} />

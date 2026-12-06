@@ -79,24 +79,55 @@ export function planSearchLocations({ country = '', state = '', city = '' }, lim
   const start = { country, state: region?.name || state, city };
   if (!limit || !records.length) return [start];
 
-  const candidates = records.filter(candidate => candidate.population >= 25_000 && states.has(candidate.adminCode) &&
-    candidate.cityId !== matched?.cityId && locationKey(candidate.name) !== locationKey(city));
-  const regionalCities = candidates.filter(candidate => candidate.adminCode === region?.code);
-  const majorRegionalCities = regionalCities.filter(candidate => candidate.population >= 100_000);
-  const sameState = majorRegionalCities.length >= 2 ? majorRegionalCities : regionalCities;
-  if (matched) sameState.sort((a, b) => distance(matched, a) - distance(matched, b) || b.population - a.population);
-  const alternatives = sameState.slice(0, 2);
   const otherStates = new Map();
-  for (const candidate of candidates) {
-    if (candidate.adminCode === region?.code) continue;
-    const best = otherStates.get(candidate.adminCode);
-    if (!best || (matched && candidate.population >= Math.max(100_000, best.population * 0.65) &&
-        distance(matched, candidate) < distance(matched, best))) otherStates.set(candidate.adminCode, candidate);
+  const regionalCities = [];
+  const seen = new Set();
+  const cityKeys = localityAliases.find(group => group.includes(locationKey(city))) || [locationKey(city)];
+  for (const candidate of records) {
+    const name = locationKey(candidate.name);
+    const key = `${candidate.adminCode}:${name}`;
+    if (!states.has(candidate.adminCode) || seen.has(key) || candidate.cityId === matched?.cityId ||
+        (candidate.adminCode === region?.code && cityKeys.includes(name))) continue;
+    seen.add(key);
+    if (candidate.adminCode === region?.code) {
+      regionalCities.push(candidate);
+    } else {
+      if (!otherStates.has(candidate.adminCode)) otherStates.set(candidate.adminCode, []);
+      otherStates.get(candidate.adminCode).push(candidate);
+    }
   }
-  const otherCities = [...otherStates.values()];
-  if (matched) otherCities.sort((a, b) => distance(matched, a) - distance(matched, b) || b.population - a.population);
-  alternatives.push(...otherCities);
-  return [start, ...alternatives.slice(0, limit).map(candidate => ({
+  const majorRegionalCities = regionalCities.filter(candidate => candidate.population >= 100_000);
+  const origin = matched || regionalCities[0];
+  const byDistance = (a, b) => distance(origin, a) - distance(origin, b) || b.population - a.population;
+  const sameState = (majorRegionalCities.length >= 2 ? majorRegionalCities : [...regionalCities]);
+  if (matched) sameState.sort(byDistance);
+  const localLimit = Math.min(2, limit - Number(otherStates.size > 0));
+  const alternatives = sameState.slice(0, localLimit);
+
+  const nearbyStates = [...otherStates.values()];
+  if (origin) {
+    for (const candidates of nearbyStates) {
+      const populationThreshold = Math.max(100_000, candidates[0].population * 0.65);
+      const majorCities = candidates.filter(candidate => candidate.population >= populationThreshold).sort(byDistance);
+      const closest = majorCities[0];
+      if (closest && candidates[0] !== closest) {
+        candidates.splice(candidates.indexOf(closest), 1);
+        candidates.unshift(closest);
+      }
+    }
+    nearbyStates.sort((a, b) => byDistance(a[0], b[0]));
+  }
+  const additionalRegionalCities = regionalCities.filter(candidate => !alternatives.includes(candidate));
+  for (let index = 0; alternatives.length < limit; index += 1) {
+    const nextCities = nearbyStates.map(candidates => candidates[index]).filter(Boolean);
+    if (index > 0 || !nearbyStates.length) {
+      const city = additionalRegionalCities[index - Number(nearbyStates.length > 0)];
+      if (city) nextCities.push(city);
+    }
+    if (!nextCities.length) break;
+    alternatives.push(...nextCities.slice(0, limit - alternatives.length));
+  }
+  return [start, ...alternatives.map(candidate => ({
     country, state: states.get(candidate.adminCode).name, city: cityLabel(candidate)
   }))];
 }
