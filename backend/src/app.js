@@ -1,3 +1,6 @@
+import { existsSync } from 'node:fs';
+import { extname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
 import pinoHttp from 'pino-http';
@@ -27,5 +30,17 @@ app.use('/api/places', placesRoutes);
 app.use('/api/emails', emailRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/settings', settingsRoutes);
+
+const webBuild = fileURLToPath(new URL('../../frontend/dist', import.meta.url));
+const webIndex = join(webBuild, 'index.html');
+if (config.nodeEnv === 'production' && existsSync(webIndex)) {
+  app.use('/api', notFoundHandler);
+  app.use(express.static(webBuild, { index: false, redirect: false }));
+  app.get('*', (req, res, next) => {
+    if (extname(req.path) || !req.accepts('html')) return next();
+    res.sendFile(webIndex, { headers: { 'Cache-Control': 'no-cache' } });
+  });
+}
+
 app.use(notFoundHandler);
 app.use(errorHandler);
