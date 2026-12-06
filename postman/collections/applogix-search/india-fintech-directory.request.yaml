@@ -1,0 +1,21 @@
+$kind: http-request
+name: India fintech discovery without a city
+order: 10000
+url: '{{base_url}}/search/preview'
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {"mode":"category","category":"Fintech","country":"India","targetEmails":1000,"targetBasis":"published","scanAll":true}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Plans a country-wide fintech search", function () {
+        pm.response.to.have.status(200);
+        const plan = pm.response.json().data;
+        pm.expect(plan.queries[0].source).to.equal("face");
+        pm.expect(plan.queries[0].directory).to.equal(true);
+      });

@@ -1,0 +1,174 @@
+import mongoose from 'mongoose';
+import { config } from '../config.js';
+import { Email } from '../models/Email.js';
+import { SearchJob } from '../models/SearchJob.js';
+import { createSqliteStore } from './sqliteStore.js';
+import { describeSearchJob } from './jobStatus.js';
+import { verificationProvider } from './emailVerification.js';
+import { emailCategoryKey, uniqueEmailCategories } from './emailCategories.js';
+
+const escapeRegex = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const visibleJobs = { removedAt: null };
+let sqlite;
+
+export const databaseType = config.mongoUri ? 'mongodb' : 'sqlite';
+
+export async function connectDatabase() {
+  if (config.mongoUri) {
+    await mongoose.connect(config.mongoUri, { serverSelectionTimeoutMS: 5000 });
+    return;
+  }
+  const { DatabaseSync } = await import('node:sqlite');
+  sqlite = createSqliteStore(DatabaseSync, config.databaseFile);
+}
+
+export async function disconnectDatabase() {
+  if (config.mongoUri) await mongoose.disconnect();
+  else {
+    sqlite?.close();
+    sqlite = undefined;
+  }
+}
+
+export function databaseReady() {
+  return config.mongoUri ? mongoose.connection.readyState === 1 : Boolean(sqlite);
+}
+
+export function getStore() {
+  if (!databaseReady()) {
+    throw Object.assign(new Error(`${config.mongoUri ? 'MongoDB' : 'Local database'} is unavailable. Check the API logs and restart the API.`), { status: 503, expose: true });
+  }
+  return config.mongoUri ? mongoStore : sqlite;
+}
+
+async function emailFilter({ search, emailType, searchJobId, verificationStatus, category }) {
+  const filter = {};
+  if (search) filter.normalizedEmail = { $regex: escapeRegex(search), $options: 'i' };
+  if (emailType) filter.emailType = emailType;
+  if (searchJobId) filter.searchJobIds = searchJobId;
+  if (verificationStatus === 'unverified') filter['verification.provider'] = { $ne: verificationProvider };
+  else if (verificationStatus) {
+    filter['verification.provider'] = verificationProvider;
+    filter['verification.status'] = verificationStatus;
+  }
+  if (emailCategoryKey(category)) {
+    const match = { $regex: `^\\s*${escapeRegex(category.trim())}\\s*$`, $options: 'i' };
+    if (searchJobId) {
+      if (!await SearchJob.exists({ _id: searchJobId, category: match })) filter._id = { $in: [] };
+    } else {
+      const jobIds = await SearchJob.distinct('_id', { category: match });
+      filter.$or = [{ category: match }, { searchJobIds: { $in: jobIds } }, { searchJobId: { $in: jobIds } }];
+    }
+  }
+  return filter;
+}
+
+const mongoStore = {
+  createJob: input => SearchJob.create(input),
+  getJob: async id => describeSearchJob(await SearchJob.findOne({ _id: id, ...visibleJobs }).lean()),
+  async removeJob(id) {
+    const result = await SearchJob.updateOne({ _id: id, ...visibleJobs }, { $set: { removedAt: new Date() } });
+    return result.modifiedCount > 0;
+  },
+  updateJob(id, { phase, resetWebsiteProgress, ...changes }) {
+    const reset = resetWebsiteProgress ? {
+      totalWebsitesFound: 0, totalEmailsFound: 0, failedWebsites: 0,
+      'progress.websitesCrawled': 0, 'progress.emailsExtracted': 0
+    } : {};
+    return SearchJob.updateOne({ _id: id, ...visibleJobs }, { $set: { ...reset, ...changes, 'progress.phase': phase } });
+  },
+  recordCrawl(id, { emailCount, uniqueEmailsFound, failed }) {
+    return SearchJob.updateOne({ _id: id, ...visibleJobs }, {
+      $inc: { 'progress.websitesCrawled': 1, 'progress.emailsExtracted': emailCount, totalEmailsFound: emailCount, failedWebsites: Number(failed) },
+      $max: { uniqueEmailsFound }
+    });
+  },
+  async listJobs({ status, search, page, limit }) {
+    const belowTarget = { $lt: [{ $ifNull: ['$uniqueEmailsFound', 0] }, '$targetEmails'] };
+    const conditions = [];
+    if (status === 'partial') conditions.push({ $or: [{ status }, { status: 'completed', $expr: belowTarget }] });
+    else if (status === 'completed') conditions.push({ status, $expr: { $not: [belowTarget] } });
+    else if (status) conditions.push({ status });
+    if (search) conditions.push({ $or: ['category', 'country', 'city', 'query'].map(key => ({ [key]: { $regex: escapeRegex(search), $options: 'i' } })) });
+    const filter = conditions.length ? { ...visibleJobs, $and: conditions } : visibleJobs;
+    const [jobs, total] = await Promise.all([
+      SearchJob.find(filter).sort({ createdAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+      SearchJob.countDocuments(filter)
+    ]);
+    return { jobs: jobs.map(describeSearchJob), total };
+  },
+  async saveEmail(email, searchJobId) {
+    const { normalizedEmail, sourceUrl } = email;
+    const filter = { normalizedEmail };
+    const membership = { $addToSet: { searchJobIds: searchJobId } };
+    try {
+      await Email.updateOne(filter, { $setOnInsert: { ...email, searchJobId }, ...membership }, { upsert: true });
+    } catch (error) {
+      if (error.code !== 11000) throw error;
+      await Email.updateOne(filter, membership);
+    }
+    const reference = { sourceUrl, searchJobId };
+    await Email.updateOne(
+      { ...filter, sourceReferences: { $not: { $elemMatch: reference } } },
+      { $push: { sourceReferences: { ...reference, discoveredAt: new Date() } } }
+    );
+  },
+  async listEmailCategories() {
+    const [categories, jobIds] = await Promise.all([Email.distinct('category'), Email.distinct('searchJobIds')]);
+    const jobCategories = await SearchJob.distinct('category', { _id: { $in: jobIds } });
+    return uniqueEmailCategories([...categories, ...jobCategories]);
+  },
+  async listEmails({ page, limit, forJob = false, ...options }) {
+    const filter = await emailFilter(options);
+    const fields = `email normalizedEmail emailType sourceUrl discoveredAt verification category searchJobIds searchJobId${options.searchJobId || options.category ? ' sourceReferences' : ''}`;
+    const [emails, total] = await Promise.all([
+      Email.find(filter).select(forJob ? fields : `${fields} country city`)
+        .sort(forJob ? { normalizedEmail: 1 } : { discoveredAt: -1 }).skip((page - 1) * limit).limit(limit).lean(),
+      Email.countDocuments(filter)
+    ]);
+    const jobIds = options.searchJobId ? [options.searchJobId] : emails.flatMap(email => [email.searchJobId, ...(email.searchJobIds || [])]).filter(Boolean);
+    const jobs = jobIds.length ? await SearchJob.find({ _id: { $in: [...new Set(jobIds.map(String))] } }).select('category').lean() : [];
+    const categories = new Map(jobs.map(job => [String(job._id), job.category]));
+    const categoryKey = emailCategoryKey(options.category);
+    return {
+      emails: emails.map(({ sourceReferences = [], verification, searchJobId, searchJobIds, category, ...email }) => {
+        const memberships = uniqueEmailCategories([category, ...[searchJobId, ...(searchJobIds || [])].map(id => categories.get(String(id)))]);
+        email.categories = options.searchJobId ? uniqueEmailCategories([categories.get(String(options.searchJobId)) || category]) : memberships;
+        const source = sourceReferences.find(reference => options.searchJobId ? String(reference.searchJobId) === String(options.searchJobId) :
+          categoryKey && emailCategoryKey(categories.get(String(reference.searchJobId))) === categoryKey);
+        if (source) email.sourceUrl = source.sourceUrl;
+        if (verification?.provider === verificationProvider) email.verification = verification;
+        return forJob ? email : { ...email, category, searchJobIds };
+      }),
+      total
+    };
+  },
+  async getEmailsByIds(ids) {
+    const emails = await Email.find({ _id: { $in: ids } }).select('normalizedEmail').lean();
+    return emails.map(email => email.normalizedEmail);
+  },
+  async getEmailVerifications(addresses) {
+    const emails = await Email.find({ normalizedEmail: { $in: addresses } }).select('normalizedEmail verification').lean();
+    return emails.map(({ normalizedEmail, verification }) => ({ address: normalizedEmail, verification }));
+  },
+  saveEmailVerifications(results) {
+    if (!results.length) return;
+    return Email.bulkWrite(results.map(({ address, verification }) => ({ updateOne: {
+      filter: { normalizedEmail: address, $or: [
+        { 'verification.checkedAt': { $exists: false } }, { 'verification.checkedAt': { $lte: verification.checkedAt } }
+      ] },
+      update: { $set: { verification } }
+    } })));
+  },
+  async exportEmails(options) {
+    return Email.find(await emailFilter(options)).distinct('normalizedEmail');
+  },
+  deleteEmail: id => Email.findByIdAndDelete(id),
+  async stats(today) {
+    const [totalEmails, totalJobs, emailsToday, recentSearches] = await Promise.all([
+      Email.countDocuments(), SearchJob.countDocuments(visibleJobs), Email.countDocuments({ discoveredAt: { $gte: today } }),
+      SearchJob.find(visibleJobs).sort({ createdAt: -1 }).limit(5).lean()
+    ]);
+    return { totalEmails, totalJobs, emailsToday, recentSearches: recentSearches.map(describeSearchJob) };
+  }
+};

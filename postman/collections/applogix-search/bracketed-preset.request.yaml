@@ -1,0 +1,19 @@
+$kind: http-request
+name: Bracketed city and country preset
+order: 5000
+url: '{{base_url}}/search/preview'
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {"mode":"formula","formula":"[freight forwarder] [Mumbai] [India] \"@gmail.com\""}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("HTTP 200", function () { pm.response.to.have.status(200); });
+      pm.test("Preserves city, country and the mailbox domain", function () {
+        pm.expect(pm.response.json().data.normalized).to.equal('"freight forwarder" "Mumbai" "India" "@gmail.com"');
+      });

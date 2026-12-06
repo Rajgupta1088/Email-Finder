@@ -1,0 +1,17 @@
+$kind: http-request
+name: Malformed formula
+order: 4000
+url: '{{base_url}}/search/preview'
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {"mode":"formula","formula":"logistics (contact OR"}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("HTTP 400", function () { pm.response.to.have.status(400); });
+      pm.test("Formula error is field-specific", function () { pm.expect(pm.response.json().error.details[0].path).to.equal("formula"); });

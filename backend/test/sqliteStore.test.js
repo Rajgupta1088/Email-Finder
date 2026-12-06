@@ -1,0 +1,84 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, rmdirSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { createSqliteStore } from '../src/services/sqliteStore.js';
+
+test('local storage preserves jobs and deduplicates email results across restarts', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'email-finder-'));
+  const file = join(directory, 'test.sqlite');
+  let store = createSqliteStore(DatabaseSync, file);
+  try {
+    const input = { category: 'Logistics', country: 'India', city: '', query: 'Logistics, India', targetEmails: 50, emailType: 'all' };
+    const first = store.createJob(input);
+    const second = store.createJob(input);
+    const { category, city, country } = input;
+    const record = {
+      email: 'contact@business.test', normalizedEmail: 'contact@business.test',
+      emailType: 'business', sourceUrl: 'https://business.test/contact', category, city, country
+    };
+    store.saveEmail(record, first._id);
+    store.saveEmail(record, first._id);
+    store.saveEmail(record, second._id);
+    store.recordCrawl(first._id, { emailCount: 1, uniqueEmailsFound: 1, failed: false });
+    store.updateJob(first._id, { status: 'completed', phase: 'Discovery complete' });
+    store.close();
+    store = createSqliteStore(DatabaseSync, file);
+
+    const firstResult = store.getJob(first._id);
+    assert.equal(firstResult.status, 'partial');
+    assert.equal(firstResult.progress.websitesCrawled, 1);
+    assert.equal(firstResult.uniqueEmailsFound, 1);
+    assert.equal(store.listJobs({ status: 'partial', search: 'INDIA', page: 1, limit: 10 }).total, 1);
+    assert.equal(store.listJobs({ status: 'completed', page: 1, limit: 10 }).total, 0);
+    const { emails, total } = store.listEmails({ page: 1, limit: 10, search: 'CONTACT' });
+    assert.equal(total, 1);
+    assert.deepEqual(new Set(emails[0].searchJobIds), new Set([first._id, second._id]));
+    assert.deepEqual(store.exportEmails({ searchJobId: second._id, emailType: 'business' }), [record.email]);
+    assert.equal(store.stats(new Date(0)).totalEmails, 1);
+    assert.equal(store.removeJob(first._id), true);
+    assert.equal(store.removeJob(first._id), false);
+    assert.equal(store.getJob(first._id), null);
+    assert.equal(store.listJobs({ page: 1, limit: 10 }).total, 1);
+    assert.deepEqual(store.stats(new Date(0)).recentSearches.map(job => job._id), [second._id]);
+    assert.deepEqual(store.exportEmails({}), [record.email]);
+    assert.equal(store.deleteEmail(emails[0]._id), true);
+    assert.equal(store.listEmails({ page: 1, limit: 10, searchJobId: first._id, forJob: true }).total, 0);
+  } finally {
+    store.close();
+    rmSync(file, { force: true });
+    rmSync(`${file}-wal`, { force: true });
+    rmSync(`${file}-shm`, { force: true });
+    rmdirSync(directory);
+  }
+});
+
+test('category filters and exports include emails discovered by multiple searches', t => {
+  const store = createSqliteStore(DatabaseSync, ':memory:');
+  t.after(() => store.close());
+  const logistics = store.createJob({ category: 'Logistics' });
+  const fintech = store.createJob({ category: 'Fintech' });
+  const fintechRepeat = store.createJob({ category: 'fintech' });
+  store.createJob({ category: 'No results' });
+  const shared = { email: 'contact@shared.test', normalizedEmail: 'contact@shared.test', emailType: 'business' };
+  store.saveEmail({ ...shared, category: 'Logistics', sourceUrl: 'https://shared.test/logistics' }, logistics._id);
+  store.saveEmail({ ...shared, category: 'Fintech', sourceUrl: 'https://shared.test/fintech' }, fintech._id);
+  store.saveEmail({ ...shared, category: 'fintech', sourceUrl: 'https://shared.test/fintech' }, fintechRepeat._id);
+  store.saveEmail({ email: 'info@freight.test', normalizedEmail: 'info@freight.test', emailType: 'business',
+    category: 'Logistics', sourceUrl: 'https://freight.test/' }, logistics._id);
+
+  const filters = { page: 1, limit: 1, category: ' FINTECH ', search: 'CONTACT', emailType: 'business' };
+  const { emails, total } = store.listEmails(filters);
+  assert.equal(total, 1);
+  assert.deepEqual(emails[0].categories, ['Fintech', 'Logistics']);
+  assert.equal(emails[0].sourceUrl, 'https://shared.test/fintech');
+  assert.deepEqual(store.listEmailCategories(), ['Fintech', 'Logistics']);
+  assert.deepEqual(store.exportEmails({ category: 'FINTECH' }), [shared.email]);
+  assert.deepEqual(store.exportEmails({ category: 'Fintech', searchJobId: logistics._id }), []);
+  assert.deepEqual(store.listEmails({ page: 1, limit: 10, forJob: true, searchJobId: logistics._id }).emails[0].categories, ['Logistics']);
+  store.removeJob(fintech._id);
+  store.removeJob(fintechRepeat._id);
+  assert.deepEqual(store.exportEmails({ category: 'Fintech' }), [shared.email]);
+});

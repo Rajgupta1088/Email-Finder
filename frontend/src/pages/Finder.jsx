@@ -1,0 +1,227 @@
+import { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  Alert, Autocomplete, Box, Button, Card, CardContent, Checkbox, Chip, CircularProgress, FormControl, FormControlLabel, InputLabel,
+  LinearProgress, MenuItem, Select, Stack, TextField, ToggleButton, ToggleButtonGroup, Typography
+} from '@mui/material';
+import SearchRoundedIcon from '@mui/icons-material/SearchRounded';
+import DownloadRoundedIcon from '@mui/icons-material/DownloadRounded';
+import { api, errorMessage, searchError } from '../api.js';
+import { ExecutionDetails, FormulaControls } from '../components/FormulaControls.jsx';
+import GoogleResearch from '../components/GoogleResearch.jsx';
+import PlacesSearch from '../components/PlacesSearch.jsx';
+import { templateFields } from '../components/formulaTemplates.js';
+import { extractResearchText } from '../research.js';
+
+const targets = [50, 100, 250, 500, 1000];
+const maxWebsiteUrls = 50;
+const terminalStatuses = ['completed', 'partial', 'failed'];
+const countries = [
+  'Australia', 'Brazil', 'Canada', 'France', 'Germany', 'India', 'Ireland', 'Italy',
+  'Japan', 'Mexico', 'Netherlands', 'New Zealand', 'Singapore', 'South Africa',
+  'Spain', 'United Kingdom', 'United States', 'USA'
+];
+
+export default function Finder() {
+  const navigate = useNavigate();
+  const [mode, setMode] = useState('category');
+  const [form, setForm] = useState({ category: '', country: '', city: '', formula: '', formulaCountry: '',
+    targetEmails: 100, categoryTarget: '100', emailType: 'business', scanAll: true, formulaDomains: [], strategies: [],
+    googleQuery: '', googleEmailType: 'all', websiteUrls: '', websiteEmailType: 'all', researchFormula: null, researchText: '' });
+  const [job, setJob] = useState(null);
+  const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const active = Boolean(job && !terminalStatuses.includes(job.status));
+  const categoryMode = mode === 'category';
+  const formulaMode = mode === 'formula';
+  const googleMode = mode === 'google';
+  const placesMode = mode === 'places';
+  const websiteMode = mode === 'websites';
+  const researchMode = mode === 'research';
+  const scansWebsites = websiteMode || researchMode;
+  const usesLocation = categoryMode || formulaMode;
+  const googleQuery = form.googleQuery.trim();
+  const findings = useMemo(() => extractResearchText(form.researchText), [form.researchText]);
+  const websiteUrls = researchMode ? findings.websites : [...new Set(form.websiteUrls.split(/\r?\n/).map(url => url.trim()).filter(Boolean))];
+  const invalidWebsites = scansWebsites && (!websiteUrls.length || websiteUrls.length > maxWebsiteUrls);
+  const categoryTarget = Number(form.categoryTarget);
+  const invalidCategoryTarget = categoryMode && (!Number.isInteger(categoryTarget) || categoryTarget < 1 || categoryTarget > 1000);
+  const emailTypeKey = scansWebsites ? 'websiteEmailType' : googleMode ? 'googleEmailType' : 'emailType';
+  const countryKey = formulaMode ? 'formulaCountry' : 'country';
+  const formulaPayload = useMemo(() => ({
+    mode: 'formula', formula: form.formula, country: form.formulaCountry, targetEmails: form.targetEmails,
+    emailDomains: form.formulaDomains, strategies: form.strategies
+  }), [form.formula, form.formulaCountry, form.targetEmails, form.formulaDomains, form.strategies]);
+
+  useEffect(() => {
+    if (!active) return undefined;
+    let stopped = false;
+    let timer;
+    const poll = async () => {
+      try {
+        const { data } = await api.get(`/search/${job._id}`);
+        if (stopped) return;
+        setJob(data.data.job);
+        setError('');
+      } catch (err) {
+        if (stopped) return;
+        setError(errorMessage(err));
+      }
+      timer = window.setTimeout(poll, 2000);
+    };
+    timer = window.setTimeout(poll, 2000);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+    };
+  }, [active, job?._id]);
+
+  const change = key => event => setForm(value => ({ ...value, [key]: event.target.value }));
+  const changeCountry = country => setForm(value => ({ ...value, [countryKey]: country.slice(0, 80) }));
+  const changeMode = value => {
+    if (!value) return;
+    setMode(value);
+    setError('');
+  };
+  const submit = async event => {
+    event.preventDefault();
+    if (submitting || active || invalidCategoryTarget || invalidWebsites) return;
+    setError('');
+    setSubmitting(true);
+    try {
+      const { category, country, city, targetEmails } = form;
+      const emailType = form[emailTypeKey];
+      let payload = { mode, category, country, city, emailType, targetEmails: categoryTarget,
+        targetBasis: 'published', webResearch: true, scanAll: form.scanAll };
+      if (scansWebsites) {
+        const query = websiteUrls.length === 1 ? `Website scan: ${websiteUrls[0]}`.slice(0, 500) : `Website scan (${websiteUrls.length} URLs)`;
+        payload = { mode: 'websites', query, websiteUrls, emailType, targetEmails };
+      } else if (googleMode) {
+        payload = { mode, query: googleQuery, emailType, targetEmails };
+      } else if (formulaMode) {
+        payload = formulaPayload;
+      }
+      const { data } = await api.post('/search/start', payload);
+      setJob(data.data.job);
+    } catch (err) {
+      setError(searchError(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+  const botJob = job?.targetBasis === 'published';
+  const verifiedTarget = job?.verificationRequired && !botJob;
+  const targetCount = (verifiedTarget ? job?.verifiedEmailsFound : job?.uniqueEmailsFound) || 0;
+  const progress = job ? Math.min(100, targetCount / job.targetEmails * 100) : 0;
+  const hasResults = job && ['completed', 'partial'].includes(job.status);
+  const csvUrl = botJob && hasResults && job.uniqueEmailsFound > 0 ?
+    api.getUri({ url: '/emails/export', params: { format: 'csv', searchJobId: job._id } }) : '';
+
+  return (
+    <Stack spacing={3}>
+      <Box className="page-heading">
+        <Box><Typography variant="h4">Email Finder</Typography><Typography color="text.secondary" sx={{ mt: 0.6 }}>Find publicly listed business emails on company websites.</Typography></Box>
+      </Box>
+      <Box className={placesMode ? undefined : 'finder-layout'} sx={placesMode ? { maxWidth: 820 } : undefined}>
+        <Card className="panel-card finder-form-card"><CardContent>
+          <Typography variant="h6" fontWeight={700}>Search criteria</Typography>
+          <Box component={placesMode ? 'div' : 'form'} onSubmit={placesMode ? undefined : submit}>
+            <Stack spacing={2.2}>
+              <ToggleButtonGroup exclusive fullWidth size="small" color="primary" value={mode} aria-label="Search mode"
+                sx={{ '& .MuiToggleButton-root': { minWidth: 0, lineHeight: 1.25, px: { xs: 0.5, sm: 1 } } }}
+                onChange={(_, value) => changeMode(value)}>
+                <ToggleButton type="button" value="category">Auto Finder</ToggleButton>
+                <ToggleButton type="button" value="research">Google Research</ToggleButton>
+                <ToggleButton type="button" value="websites">Website Emails</ToggleButton>
+                <ToggleButton type="button" value="formula">Formula Search</ToggleButton>
+                <ToggleButton type="button" value="places">Google Places</ToggleButton>
+                <ToggleButton type="button" value="google">Google Search</ToggleButton>
+              </ToggleButtonGroup>
+              {placesMode ? <PlacesSearch onScanWebsites={() => changeMode('websites')} /> : <>
+              {researchMode ? <GoogleResearch form={form} change={change} setForm={setForm} findings={findings} maxWebsites={maxWebsiteUrls} />
+              : websiteMode ? <TextField required multiline minRows={4} maxRows={10} label="Company website URLs"
+                  placeholder="https://company.com/contact" value={form.websiteUrls} onChange={change('websiteUrls')}
+                  error={websiteUrls.length > maxWebsiteUrls} helperText={websiteUrls.length > maxWebsiteUrls ? `Enter up to ${maxWebsiteUrls} website URLs.` :
+                    `Enter up to ${maxWebsiteUrls} public company website URLs, one per line. Emails and their source pages appear in Search History.`} />
+              : googleMode ? <TextField required label="Google search query" placeholder="e.g. Logistics companies in Moscow"
+                  helperText="The app follows the available Google results pages and saves public emails from company websites."
+                  value={form.googleQuery} onChange={change('googleQuery')} inputProps={{ minLength: 2, maxLength: 500 }} />
+              : formulaMode ? <FormulaControls form={form} change={change} setForm={setForm} payload={formulaPayload} /> :
+                <TextField required label="Business category" placeholder="e.g. Software development" value={form.category}
+                  onChange={change('category')} inputProps={{ maxLength: 100 }}
+                  helperText="Enter an industry. To scan a specific company, use Website Emails." />}
+              {usesLocation && <Autocomplete
+                freeSolo
+                options={countries}
+                value={form[countryKey]}
+                onChange={(_, value) => changeCountry(value || '')}
+                onInputChange={(_, value) => changeCountry(value)}
+                renderInput={params => <TextField {...params} required={!formulaMode} label={formulaMode ? 'Country (optional)' : 'Country'} placeholder="Select or type a country" inputProps={{ ...params.inputProps, maxLength: 80 }} />}
+              />}
+              {categoryMode && <TextField label="City (optional)" placeholder="e.g. Mumbai" value={form.city}
+                onChange={change('city')} inputProps={{ maxLength: 100 }} />}
+              {error && <Alert severity="error">{error}</Alert>}
+              {(!researchMode || findings.websites.length > 0) && <>
+              <Box className={formulaMode ? undefined : 'form-row'}>
+                {categoryMode ? <TextField fullWidth required type="number" label="Target emails" value={form.categoryTarget}
+                  onChange={change('categoryTarget')} error={Boolean(form.categoryTarget) && invalidCategoryTarget}
+                  helperText={invalidCategoryTarget ? 'Enter a whole number from 1 to 1,000.' : undefined}
+                  inputProps={{ min: 1, max: 1000, step: 1 }} />
+                  : <FormControl fullWidth><InputLabel>Target emails</InputLabel><Select label="Target emails" value={form.targetEmails} onChange={change('targetEmails')}>{targets.map(target => <MenuItem key={target} value={target}>{target} emails</MenuItem>)}</Select></FormControl>}
+                {!formulaMode && <FormControl fullWidth><InputLabel>Email domain</InputLabel><Select label="Email domain" value={form[emailTypeKey]}
+                  onChange={change(emailTypeKey)}><MenuItem value="business">Business domains</MenuItem><MenuItem value="all">All domains</MenuItem><MenuItem value="gmail">Gmail only</MenuItem></Select></FormControl>}
+              </Box>
+              {categoryMode && <FormControlLabel label="Scan all available results" control={<Checkbox checked={form.scanAll}
+                onChange={event => setForm(value => ({ ...value, scanAll: event.target.checked }))} />}
+                sx={{ alignSelf: 'flex-start' }} />}
+              <Button type="submit" variant="contained" size="large" startIcon={submitting ? <CircularProgress size={18} color="inherit" /> : <SearchRoundedIcon />}
+                disabled={submitting || active || invalidCategoryTarget || invalidWebsites ||
+                  (formulaMode && templateFields(form.formula).length > 0) || (googleMode && googleQuery.length < 2)}>
+                {submitting ? 'Starting search…' : categoryMode ? 'Start bot' : scansWebsites ? 'Find emails on websites' : 'Start email search'}
+              </Button>
+              <Typography variant="caption" color="text.secondary">{categoryMode ?
+                'The bot searches the web with multiple queries and scans company sites. The target counts unique published emails.' :
+                'The target counts mailboxes confirmed by the receiving mail server. Results depend on available public sources and the search budget.'}</Typography>
+              </>}
+              </>}
+            </Stack>
+          </Box>
+        </CardContent></Card>
+        {!placesMode && <Card className="progress-card"><CardContent>
+          <Box className="progress-illustration"><SearchRoundedIcon /></Box>
+          <Typography variant="h6" fontWeight={700}>{job ? (job.progress?.phase || job.status) : 'Ready when you are'}</Typography>
+          <Typography color="text.secondary" variant="body2" sx={{ mt: 0.7, overflowWrap: 'anywhere' }}>
+            {job ? (job.mode === 'formula' ? [job.query, job.country].filter(Boolean).join(' · ') : [job.category, [job.city, job.country].filter(Boolean).join(', ')].filter(Boolean).join(' · ')) : 'Your search status and discovery counts will appear here.'}
+          </Typography>
+          {job && <>
+            <LinearProgress aria-label="Email target progress" variant="determinate" value={progress} sx={{ my: 2.5, height: 7, borderRadius: 8 }} />
+            <Box className="progress-stats">
+              {job.execution && job.mode !== 'websites' && <>
+                <Box><strong>{job.execution.generatedQueries}</strong><span>Queries generated</span></Box>
+                <Box><strong>{job.execution.completedQueries}</strong><span>Queries completed</span></Box>
+                {(job.execution.resultPages > 0 || job.execution.provider === 'google') && <Box><strong>{job.execution.resultPages ?? 0}</strong><span>{job.execution.provider === 'exa' ? 'Web searches run' : 'Search result pages'}</span></Box>}
+                <Box><strong>{job.execution.searchResults}</strong><span>Search results found</span></Box>
+              </>}
+              <Box><strong>{job.execution?.uniqueWebsites ?? (job.totalWebsitesFound || 0)}</strong><span>Unique websites found</span></Box>
+              <Box><strong>{job.execution?.websitesProcessed ?? (job.progress?.websitesCrawled || 0)}</strong><span>Websites processed</span></Box>
+              <Box><strong>{job.execution?.emailsExtracted ?? (job.progress?.emailsExtracted || 0)}</strong><span>Emails extracted</span></Box>
+              <Box><strong>{targetCount} / {job.targetEmails}</strong><span>{verifiedTarget ? 'Verified emails' : 'Unique emails saved'}</span></Box>
+              {verifiedTarget && <Box><strong>{job.uniqueEmailsFound || 0}</strong><span>Unique business emails</span></Box>}
+              {botJob && job.verificationRequired && <Box><strong>{job.verifiedEmailsFound || 0}</strong><span>Verified emails</span></Box>}
+              {job.execution && <>
+                <Box><strong>{job.execution.domainValidatedEmails}</strong><span>Domain-validated emails</span></Box>
+                <Box><strong>{job.execution.duplicatesRemoved}</strong><span>Duplicates removed</span></Box>
+              </>}
+              <Box><strong>{job.execution?.failedRequests ?? (job.failedWebsites || 0)}</strong><span>Failed requests</span></Box>
+            </Box>
+            <ExecutionDetails execution={job.execution} />
+            {job.error && <Alert severity={job.status === 'partial' ? 'warning' : 'error'} sx={{ mt: 2 }}>{job.error}</Alert>}
+            {hasResults && <Button onClick={() => navigate(`/history/${job._id}`)} fullWidth variant="outlined" sx={{ mt: 2.5 }}>View discovered emails</Button>}
+            {csvUrl && <Button href={csvUrl} fullWidth variant="contained" startIcon={<DownloadRoundedIcon />} sx={{ mt: 1 }}>Download found emails CSV</Button>}
+            {job.status === 'failed' && <Chip label="Job failed" color="error" sx={{ mt: 2 }} />}
+          </>}
+        </CardContent></Card>}
+      </Box>
+    </Stack>
+  );
+}

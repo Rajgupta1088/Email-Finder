@@ -1,0 +1,305 @@
+﻿import { createServer } from 'node:http';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import axios from 'axios';
+import { config } from '../src/config.js';
+import { processSearchJob } from '../src/services/jobService.js';
+import { parseSearchFormula } from '../src/services/searchFormula.js';
+import { searchWebsiteBatches, testSearch } from '../src/services/searchService.js';
+import { createSqliteStore } from '../src/services/sqliteStore.js';
+
+const formulaQuery = '"logistics" "Mumbai" ("info@" OR "contact@")';
+const input = { mode: 'formula', query: formulaQuery, category: 'logistics', city: 'Mumbai', country: 'India',
+  targetEmails: 50, emailType: 'all', verificationRequired: true, strategies: ['exact'] };
+const formula = parseSearchFormula(formulaQuery);
+const resultA = 'https://first-business.test/contact';
+const resultB = 'https://other-business.test/contact';
+
+async function provider(t, handler, kind = 'searxng') {
+  const requests = [];
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://fixture.test');
+    requests.push({ url, headers: req.headers });
+    const response = handler(url, requests.length);
+    res.writeHead(response.status || 200, { 'Content-Type': 'application/json', ...response.headers });
+    res.end(JSON.stringify(response.body));
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const endpoint = `http://127.0.0.1:${server.address().port}`;
+  const settings = { ...config, searchProvider: kind, searxngUrl: endpoint, braveSearchApiKey: 'fixture-key',
+    googleSearchApiKey: 'fixture-google-key', googleSearchEngineId: 'fixture-engine',
+    searchTimeoutMs: 10000, searchMaxRetries: 2, searchRequestIntervalMs: 0, searchMaxPagesPerQuery: 3, searchMaxRequests: 20 };
+  let clock = 100_000;
+  const delays = [];
+  const providerHost = { brave: 'api.search.brave.com', google: 'www.googleapis.com' }[kind];
+  const runtime = { settings, schedule: new Map(), now: () => clock,
+    sleep: async ms => { delays.push(ms); clock += ms; },
+    ...(providerHost ? { http: { get: (url, options) => {
+      assert.equal(new URL(url).hostname, providerHost);
+      if (kind === 'google') assert.equal(new URL(url).pathname, '/customsearch/v1');
+      return axios.get(endpoint + '/search', options);
+    } } } : {})
+  };
+  return { requests, runtime, delays };
+}
+
+test('Google mode follows Google cursors through the last page and saves website contacts', async t => {
+  const fixture = await provider(t, url => {
+    const start = Number(url.searchParams.get('start'));
+    const link = { 1: resultA, 11: resultA, 21: 'ftp://unsupported.test/', 31: resultB }[start];
+    const queries = start < 31 ? { nextPage: [{ startIndex: start + 10 }] } : {};
+    return { body: { kind: 'customsearch#search', queries, items: [{ link }] } };
+  }, 'google');
+  fixture.runtime.settings.searchProvider = 'wikidata';
+  const query = '"freight forwarder" Moscow';
+  const { job, store } = await runJob(t, fixture.runtime, { mode: 'google', query, country: '', city: '' });
+  assert.deepEqual(fixture.requests.map(({ url }) => Number(url.searchParams.get('start'))), [1, 11, 21, 31]);
+  assert.ok(fixture.requests.every(({ url }) => url.searchParams.get('q') === query &&
+    url.searchParams.get('key') === 'fixture-google-key' && url.searchParams.get('cx') === 'fixture-engine'));
+  assert.equal(job.execution.provider, 'google');
+  assert.equal(job.execution.resultPages, 4);
+  assert.equal(job.execution.websitesProcessed, 2);
+  assert.equal(job.verifiedEmailsFound, 2);
+  const { emails } = store.listEmails({ page: 1, limit: 10, searchJobId: job._id });
+  assert.deepEqual([...new Set(emails.map(email => email.sourceUrl))].sort(), [resultA, resultB]);
+});
+
+test('Google search stops at the verified target even when Google offers a next page', async t => {
+  const fixture = await provider(t, () => ({ body: { kind: 'customsearch#search',
+    queries: { nextPage: [{ startIndex: 11 }] }, items: [{ link: resultB }] } }), 'google');
+  const { job } = await runJob(t, fixture.runtime, { mode: 'google', query: 'freight forwarder in Moscow', targetEmails: 1 });
+  assert.equal(job.status, 'completed');
+  assert.equal(job.verifiedEmailsFound, 1);
+  assert.equal(fixture.requests.length, 1);
+});
+
+test('Google quota and per-minute limit responses stay distinguishable', async t => {
+  const input = { mode: 'google', query: 'business websites' };
+  for (const [reason, code, count] of [
+    ['dailyLimitExceeded', 'PROVIDER_QUOTA', 1], ['userRateLimitExceeded', 'PROVIDER_RATE_LIMIT', 3]
+  ]) {
+    await t.test(reason, async sub => {
+      const fixture = await provider(sub, () => ({ status: 403, body: { error: { errors: [{ reason }] } } }), 'google');
+      await assert.rejects(testSearch(input, null, fixture.runtime), { code });
+      assert.equal(fixture.requests.length, count);
+    });
+  }
+});
+
+test('Google project access denial explains that the key was loaded and Google refused permission', async t => {
+  const fixture = await provider(t, () => ({ status: 403, body: { error: {
+    message: 'Permission denied on the service.',
+    errors: [{ reason: 'forbidden' }], details: [{ reason: 'ACCESS_DENIED' }]
+  } } }), 'google');
+  await assert.rejects(testSearch({ mode: 'google', query: 'business websites' }, null, fixture.runtime),
+    { code: 'PROVIDER_AUTH', message: /key was loaded.*lacks Custom Search JSON API access/ });
+  assert.equal(fixture.requests.length, 1);
+});
+
+test('Google reports a project without access and an invalid engine ID as configuration errors', async t => {
+  for (const [status, error, message] of [
+    [403, { message: 'This project does not have the access to Custom Search JSON API.' }, /project has no Custom Search JSON API access/],
+    [400, { errors: [{ reason: 'invalid', location: 'cx' }] }, /rejected the Search Engine ID/]
+  ]) {
+    await t.test(String(status), async sub => {
+      const fixture = await provider(sub, () => ({ status, body: { error } }), 'google');
+      await assert.rejects(testSearch({ mode: 'google', query: 'business websites' }, null, fixture.runtime),
+        { code: 'PROVIDER_AUTH', message });
+    });
+  }
+});
+
+async function runJob(t, runtime, changes = {}) {
+  const store = createSqliteStore(DatabaseSync, ':memory:');
+  t.after(() => store.close());
+  const job = store.createJob({ ...input, ...changes });
+  await processSearchJob(job._id, {
+    store, settings: runtime.settings,
+    findBatches: (criteria, parsed, execution) => searchWebsiteBatches(criteria, parsed, { ...execution, ...runtime }),
+    crawl: async url => ({ failed: false, emails: (url === resultA ?
+      ['info@first-business.test', 'INFO@FIRST-BUSINESS.TEST', 'sales@first-business.test'] : ['contact@other-business.test'])
+      .map(email => ({ email, sourceUrl: url })) }),
+    verify: async (_store, addresses) => new Map(addresses.map(address => [address, {
+      status: address.startsWith('info@') ? 'catch_all' : 'verified', domainValidated: true
+    }]))
+  });
+  return { job: store.getJob(job._id), store };
+}
+
+test('Auto Finder runs distinct web queries through Exa and saves addresses from the company sites', async t => {
+  const queries = [];
+  const runtime = {
+    settings: { ...config, searchProvider: 'wikidata', exaApiKey: '', searchRequestIntervalMs: 0 },
+    schedule: new Map(),
+    request: async (url, options) => {
+      assert.equal(new URL(url).hostname, 'mcp.exa.ai');
+      assert.equal(options.method, 'POST');
+      assert.equal(options.data.params.name, 'web_search_exa');
+      assert.ok(options.data.params.arguments.objective);
+      assert.equal(options.headers['x-api-key'], undefined);
+      queries.push(options.data.params.arguments.query);
+      const company = queries.length === 1 ? resultA : resultB;
+      const message = { jsonrpc: '2.0', id: 1,
+        result: { content: [{ type: 'text', text: `Title: Official company website\nURL: ${company}\nHighlights: Company page` }] } };
+      return { data: `event: message\ndata: ${JSON.stringify(message)}\n\n` };
+    }
+  };
+  const { job, store } = await runJob(t, runtime, { mode: 'category', city: 'Ghaziabad', webResearch: true,
+    targetBasis: 'published', targetEmails: 2, scanAll: true, strategies: ['exact', 'contact'] });
+  assert.equal(job.execution.provider, 'exa');
+  assert.deepEqual(queries, [
+    'logistics in Ghaziabad, India, official company websites',
+    'logistics in Ghaziabad, India, company contact and sales pages'
+  ]);
+  assert.equal(job.execution.resultPages, 2);
+  assert.equal(job.status, 'completed');
+  assert.equal(store.exportEmails({ searchJobId: job._id }).length, 3);
+});
+
+test('an Exa rate limit leaves applicable place sources available in Auto Finder', async () => {
+  const events = [];
+  const batches = searchWebsiteBatches({ mode: 'category', category: 'Logistics', city: 'Ghaziabad', country: 'India',
+    webResearch: true }, null, {
+    settings: { ...config, searchProvider: 'wikidata', overtureEnabled: true, searchMaxRetries: 0, searchMaxQueries: 3 },
+    event: async entry => events.push(entry),
+    schedule: new Map(),
+    lookupOverture: async () => [{ url: resultA }],
+    request: async () => { throw Object.assign(new Error('Fixture rate limit'), { response: { status: 429 } }); }
+  });
+  assert.deepEqual((await batches.next()).value, [{ url: resultA, official: false }]);
+  assert.ok(events.find(entry => entry.type === 'warning' && /exa is rate-limited/.test(entry.message)));
+  assert.equal(events.find(entry => entry.type === 'query').item.directory, undefined);
+  await batches.return();
+});
+
+test('Auto Finder interleaves web results with directory listings before scanning the full directory', async () => {
+  const input = { mode: 'category', category: 'Dentists', city: 'Ghaziabad', country: 'India', webResearch: true };
+  const websites = Array.from({ length: 25 }, (_, index) => ({ url: `https://listed-business-${index}.test/` }));
+  let requestCount = 0;
+  const result = [];
+  for await (const batch of searchWebsiteBatches(input, null, {
+    settings: { ...config, searchProvider: 'wikidata', overtureEnabled: true, searchRequestIntervalMs: 0, searchMaxQueries: 4 },
+    schedule: new Map(),
+    lookupOverture: async () => websites,
+    request: async () => ({ data: { jsonrpc: '2.0', id: 1, result: {
+      content: [{ type: 'text', text: `Title: Company\nURL: https://web-company-${++requestCount}.test/` }]
+    } } })
+  })) result.push(batch.map(item => item.url));
+  assert.deepEqual(result.map(batch => [batch.length, new URL(batch[0]).hostname]), [
+    [1, 'web-company-1.test'], [1, 'web-company-2.test'], [12, 'listed-business-0.test'],
+    [1, 'web-company-3.test'], [12, 'listed-business-12.test'], [1, 'listed-business-24.test']
+  ]);
+});
+
+test('scan-all category jobs follow result pages beyond the ordinary per-query cap', async t => {
+  const fixture = await provider(t, url => {
+    const page = Number(url.searchParams.get('pageno'));
+    return { body: { results: page <= 2 ? [{ url: page === 1 ? resultA : resultB }] : [] } };
+  });
+  Object.assign(fixture.runtime.settings, { overtureEnabled: false, searchMaxPagesPerQuery: 1, searchMaxRequests: 3 });
+  const { job } = await runJob(t, fixture.runtime, { mode: 'category', city: '', targetBasis: 'published',
+    targetEmails: 1, scanAll: true });
+  assert.deepEqual(fixture.requests.map(({ url }) => url.searchParams.get('pageno')), ['1', '2', '3']);
+  assert.equal(job.status, 'completed');
+  assert.equal(job.uniqueEmailsFound, 3);
+  assert.equal(job.execution.websitesProcessed, 2);
+  assert.equal(job.execution.requests, 3);
+});
+
+test('SearXNG JSON pagination, filtering, deduplication, persistence and separate verification counts', async t => {
+  const fixture = await provider(t, url => {
+    const page = Number(url.searchParams.get('pageno'));
+    return { body: { results: page <= 2 ? [{ url: page === 1 ? resultA : resultB }] : [] } };
+  });
+  const { job, store } = await runJob(t, fixture.runtime);
+  assert.deepEqual(fixture.requests.map(({ url }) => url.searchParams.get('pageno')), ['1', '2', '3']);
+  assert.match(fixture.requests[0].url.searchParams.get('q'), /\("info@" OR "contact@"\)/);
+  assert.equal(fixture.requests[0].url.searchParams.get('format'), 'json');
+  assert.equal(job.status, 'partial');
+  assert.equal(job.execution.generatedQueries, 1);
+  assert.equal(job.execution.completedQueries, 1);
+  assert.equal(job.execution.searchResults, 2);
+  assert.equal(job.execution.uniqueWebsites, 2);
+  assert.equal(job.execution.websitesProcessed, 2);
+  assert.equal(job.execution.emailsExtracted, 4);
+  assert.equal(job.execution.duplicatesRemoved, 1);
+  assert.equal(job.execution.domainValidatedEmails, 2);
+  assert.equal(job.execution.verification.catch_all, 1);
+  assert.equal(job.verifiedEmailsFound, 1);
+  const { emails } = store.listEmails({ page: 1, limit: 10, searchJobId: job._id });
+  assert.deepEqual(emails.map(email => email.sourceUrl).sort(), [resultA, resultB]);
+  assert.ok(emails.every(email => email.discoveredAt));
+});
+
+test('successful empty provider responses remain distinguishable from errors', async t => {
+  const fixture = await provider(t, () => ({ body: { results: [], unresponsive_engines: [] } }));
+  const { job } = await runJob(t, fixture.runtime);
+  assert.equal(job.status, 'partial');
+  assert.equal(job.progress.phase, 'No matching search results');
+  assert.equal(job.error, null);
+  assert.equal(job.execution.failedRequests, 0);
+  assert.equal((await testSearch(input, formula, fixture.runtime)).resultCount, 0);
+});
+
+test('authentication and network failures produce identifiable terminal job errors', async t => {
+  for (const [status, expected, attempts] of [[403, 'PROVIDER_AUTH', 1], [503, 'PROVIDER_NETWORK', 3], [422, 'UNSUPPORTED_QUERY', 1]]) {
+    await t.test(expected, async sub => {
+      const fixture = await provider(sub, () => ({ status, body: { error: { code: 'FIXTURE' } } }));
+      const { job } = await runJob(sub, fixture.runtime);
+      assert.equal(job.status, 'failed');
+      assert.equal(job.errorCode, expected);
+      assert.notEqual(job.progress.phase, 'Available sources exhausted');
+      assert.equal(job.execution.failedRequests, attempts);
+      assert.equal(fixture.requests.length, attempts);
+    });
+  }
+});
+
+test('Brave handles Retry-After and per-second rate limits on plans with no monthly cap', async t => {
+  const fixture = await provider(t, (_url, attempt) => attempt === 1 ? {
+    status: 429, headers: { 'Retry-After': '1', 'X-RateLimit-Limit': '1,0', 'X-RateLimit-Remaining': '0,0' },
+    body: { error: { code: 'RATE_LIMITED' } }
+  } : { body: { type: 'search', query: { more_results_available: false }, web: { results: [{ url: resultA }] } } }, 'brave');
+  const result = await testSearch(input, formula, fixture.runtime);
+  assert.equal(result.resultCount, 1);
+  assert.deepEqual(fixture.delays, [1000]);
+  assert.equal(fixture.requests[0].headers['x-subscription-token'], 'fixture-key');
+  assert.equal(fixture.requests[0].url.searchParams.get('offset'), '0');
+});
+
+test('Brave declines retries after quota exhaustion and records the actual cause', async t => {
+  const fixture = await provider(t, () => ({
+    status: 429, headers: { 'X-RateLimit-Limit': '2,100', 'X-RateLimit-Remaining': '1,0', 'X-RateLimit-Reset': '1,900' },
+    body: { error: { code: 'QUOTA_LIMITED' } }
+  }), 'brave');
+  const { job } = await runJob(t, fixture.runtime);
+  assert.equal(job.errorCode, 'PROVIDER_QUOTA');
+  assert.match(job.error, /quota is exhausted/);
+  assert.equal(job.execution.failedRequests, 1);
+  assert.equal(fixture.requests.length, 1);
+  assert.deepEqual(fixture.delays, []);
+});
+
+test('persistent rate limits honor backoff bounds and stay distinguishable from quota exhaustion', async t => {
+  const fixture = await provider(t, () => ({ status: 429, headers: { 'Retry-After': '1' }, body: {} }));
+  const { job } = await runJob(t, fixture.runtime);
+  assert.equal(job.errorCode, 'PROVIDER_RATE_LIMIT');
+  assert.deepEqual(fixture.delays, [1000, 1000]);
+  assert.equal(fixture.requests.length, 3);
+});
+
+test('request and page limits end pagination without inventing search results', async t => {
+  for (const key of ['searchMaxRequests', 'searchMaxPagesPerQuery']) {
+    await t.test(key, async sub => {
+      const fixture = await provider(sub, () => ({ body: { results: [{ url: resultA }] } }));
+      fixture.runtime.settings[key] = 1;
+      const { job } = await runJob(sub, fixture.runtime);
+      assert.equal(job.status, 'partial');
+      assert.equal(job.progress.phase, 'Search budget exhausted');
+      assert.equal(job.execution.searchResults, 1);
+      assert.equal(fixture.requests.length, 1);
+    });
+  }
+});

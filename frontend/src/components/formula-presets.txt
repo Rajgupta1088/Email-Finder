@@ -1,0 +1,292 @@
+﻿## Keyword and location
+[KEYWORD] in [CITY] "[DOMAIN]"
+[KEYWORD] in [CITY] "[DOMAIN]" -org -edu -gov
+[KEYWORD] [CITY] "[DOMAIN]"
+[KEYWORD] [CITY] [COUNTRY] "[DOMAIN]"
+[KEYWORD] [STATE] "[DOMAIN]"
+[KEYWORD] [COUNTRY] "[DOMAIN]"
+"[KEYWORD]" "[CITY]" "[DOMAIN]"
+"[KEYWORD]" "[CITY]" "email"
+"[KEYWORD]" "[CITY]" "contact"
+"[KEYWORD]" "[CITY]" "email address"
+"[KEYWORD]" "[CITY]" "contact details"
+"[KEYWORD]" "[CITY]" "contact information"
+
+## Email domains
+"[KEYWORD]" "[CITY]" "@gmail.com"
+"[KEYWORD]" "[CITY]" "@yahoo.com"
+"[KEYWORD]" "[CITY]" "@yahoo.co.in"
+"[KEYWORD]" "[CITY]" "@yahoo.co.uk"
+"[KEYWORD]" "[CITY]" "@hotmail.com"
+"[KEYWORD]" "[CITY]" "@outlook.com"
+"[KEYWORD]" "[CITY]" "@live.com"
+"[KEYWORD]" "[CITY]" "@msn.com"
+"[KEYWORD]" "[CITY]" "@rediffmail.com"
+"[KEYWORD]" "[CITY]" "@aol.com"
+"[KEYWORD]" "[CITY]" "@icloud.com"
+"[KEYWORD]" "[CITY]" "@me.com"
+"[KEYWORD]" "[CITY]" "@protonmail.com"
+"[KEYWORD]" "[CITY]" "@proton.me"
+"[KEYWORD]" "[CITY]" "@zoho.com"
+"[KEYWORD]" "[CITY]" "@mail.com"
+"[KEYWORD]" "[CITY]" "@gmx.com"
+"[KEYWORD]" "[CITY]" "@yandex.com"
+"[KEYWORD]" "[CITY]" "@fastmail.com"
+"[KEYWORD]" "[CITY]" ("gmail.com" OR "yahoo.com")
+"[KEYWORD]" "[CITY]" ("hotmail.com" OR "outlook.com")
+"[KEYWORD]" "[CITY]" ("gmail.com" OR "rediffmail.com")
+"[KEYWORD]" "[CITY]" ("gmail.com" OR "yahoo.com" OR "outlook.com")
+"[KEYWORD]" "[CITY]" ("gmail.com" OR "hotmail.com" OR "live.com")
+"[KEYWORD]" "[CITY]" ("gmail.com" OR "yahoo.com" OR "hotmail.com" OR "outlook.com")
+"[KEYWORD]" "[CITY]" ("gmail.com" OR "yahoo.com" OR "rediffmail.com" OR "zoho.com")
+
+## Business inboxes
+"[KEYWORD]" "[CITY]" "info@"
+"[KEYWORD]" "[CITY]" "contact@"
+"[KEYWORD]" "[CITY]" "sales@"
+"[KEYWORD]" "[CITY]" "office@"
+"[KEYWORD]" "[CITY]" "hello@"
+"[KEYWORD]" "[CITY]" "enquiry@"
+"[KEYWORD]" "[CITY]" "enquiries@"
+"[KEYWORD]" "[CITY]" "inquiry@"
+"[KEYWORD]" "[CITY]" "business@"
+"[KEYWORD]" "[CITY]" "marketing@"
+"[KEYWORD]" "[CITY]" "support@"
+"[KEYWORD]" "[CITY]" "help@"
+"[KEYWORD]" "[CITY]" "booking@"
+"[KEYWORD]" "[CITY]" "bookings@"
+"[KEYWORD]" "[CITY]" "operations@"
+"[KEYWORD]" "[CITY]" "export@"
+"[KEYWORD]" "[CITY]" "import@"
+"[KEYWORD]" "[CITY]" "service@"
+"[KEYWORD]" "[CITY]" "customercare@"
+"[KEYWORD]" "[CITY]" "customerservice@"
+"[KEYWORD]" "[CITY]" "partnerships@"
+"[KEYWORD]" "[CITY]" "commercial@"
+"[KEYWORD]" "[CITY]" "orders@"
+"[KEYWORD]" "[CITY]" "quotes@"
+"[KEYWORD]" "[CITY]" "pricing@"
+"[KEYWORD]" "[CITY]" ("info@" OR "contact@")
+"[KEYWORD]" "[CITY]" ("sales@" OR "marketing@")
+"[KEYWORD]" "[CITY]" ("office@" OR "business@")
+"[KEYWORD]" "[CITY]" ("enquiry@" OR "inquiry@")
+"[KEYWORD]" "[CITY]" ("info@" OR "contact@" OR "sales@")
+"[KEYWORD]" "[CITY]" ("export@" OR "import@" OR "operations@")
+"[KEYWORD]" "[CITY]" ("booking@" OR "reservations@")
+"[KEYWORD]" "[CITY]" ("quotes@" OR "pricing@" OR "sales@")
+"[KEYWORD]" "[CITY]" ("info@" OR "contact@" OR "sales@" OR "office@" OR "enquiry@")
+
+## URL patterns
+"[KEYWORD]" "[CITY]" inurl:contact
+"[KEYWORD]" "[CITY]" inurl:contact-us
+"[KEYWORD]" "[CITY]" inurl:contactus
+"[KEYWORD]" "[CITY]" inurl:contact.html
+"[KEYWORD]" "[CITY]" inurl:contact.php
+"[KEYWORD]" "[CITY]" inurl:about
+"[KEYWORD]" "[CITY]" inurl:about-us
+"[KEYWORD]" "[CITY]" inurl:aboutus
+"[KEYWORD]" "[CITY]" inurl:enquiry
+"[KEYWORD]" "[CITY]" inurl:inquiry
+"[KEYWORD]" "[CITY]" inurl:support
+"[KEYWORD]" "[CITY]" inurl:locations
+"[KEYWORD]" "[CITY]" inurl:branches
+"[KEYWORD]" "[CITY]" inurl:offices
+"[KEYWORD]" "[CITY]" inurl:services
+"[KEYWORD]" "[CITY]" inurl:company
+
+## Page titles
+"[KEYWORD]" "[CITY]" intitle:"Contact"
+"[KEYWORD]" "[CITY]" intitle:"Contact Us"
+"[KEYWORD]" "[CITY]" intitle:"About Us"
+"[KEYWORD]" "[CITY]" intitle:"Email"
+"[KEYWORD]" "[CITY]" intitle:"Business Directory"
+"[KEYWORD]" "[CITY]" intitle:"Company Profile"
+"[KEYWORD]" "[CITY]" intitle:"Our Offices"
+"[KEYWORD]" "[CITY]" intitle:"Our Locations"
+"[KEYWORD]" "[CITY]" intitle:"Get in Touch"
+"[KEYWORD]" "[CITY]" intitle:"Enquiry"
+
+## Page text
+"[KEYWORD]" "[CITY]" intext:"email"
+"[KEYWORD]" "[CITY]" intext:"email address"
+"[KEYWORD]" "[CITY]" intext:"contact us"
+"[KEYWORD]" "[CITY]" intext:"email us"
+"[KEYWORD]" "[CITY]" intext:"get in touch"
+"[KEYWORD]" "[CITY]" intext:"reach us"
+"[KEYWORD]" "[CITY]" intext:"business enquiries"
+"[KEYWORD]" "[CITY]" intext:"sales enquiries"
+"[KEYWORD]" "[CITY]" intext:"head office"
+"[KEYWORD]" "[CITY]" intext:"corporate office"
+"[KEYWORD]" "[CITY]" intext:"regional office"
+"[KEYWORD]" "[CITY]" intext:"branch office"
+"[KEYWORD]" "[CITY]" intext:"contact information"
+"[KEYWORD]" "[CITY]" intext:"request a quote"
+"[KEYWORD]" "[CITY]" intext:"customer service"
+
+## Specific websites
+site:[WEBSITE] "email"
+site:[WEBSITE] "contact"
+site:[WEBSITE] "info@"
+site:[WEBSITE] "sales@"
+site:[WEBSITE] "contact@"
+site:[WEBSITE] "@[WEBSITE]"
+site:[WEBSITE] inurl:contact
+site:[WEBSITE] inurl:about
+site:[WEBSITE] intitle:"Contact Us"
+site:[WEBSITE] "business enquiries"
+site:[WEBSITE] "email us"
+site:[WEBSITE] "head office"
+site:[WEBSITE] filetype:pdf "contact"
+
+## Company names
+"[COMPANY]" "official website"
+"[COMPANY]" "[CITY]" "email"
+"[COMPANY]" "[CITY]" "contact us"
+
+## Social profiles
+site:facebook.com "[KEYWORD]" "[CITY]" "contact"
+site:facebook.com "[KEYWORD]" "[CITY]" "email"
+site:facebook.com "[KEYWORD]" "[CITY]" "business"
+site:instagram.com "[KEYWORD]" "[CITY]" "contact"
+site:instagram.com "[KEYWORD]" "[CITY]" "business"
+site:linkedin.com/company "[KEYWORD]" "[CITY]"
+site:youtube.com "[KEYWORD]" "[CITY]" "business enquiries"
+site:x.com "[KEYWORD]" "[CITY]" "contact"
+site:pinterest.com "[KEYWORD]" "[CITY]" "business"
+
+## Business directories
+site:justdial.com "[KEYWORD]" "[CITY]"
+site:indiamart.com "[KEYWORD]" "[CITY]"
+site:tradeindia.com "[KEYWORD]" "[CITY]"
+site:exportersindia.com "[KEYWORD]" "[CITY]"
+site:yellowpages.com "[KEYWORD]" "[CITY]"
+site:yellowpages.ca "[KEYWORD]" "[CITY]"
+site:yell.com "[KEYWORD]" "[CITY]"
+site:kompass.com "[KEYWORD]" "[CITY]"
+site:clutch.co "[KEYWORD]" "[CITY]"
+site:goodfirms.co "[KEYWORD]" "[CITY]"
+site:hotfrog.com "[KEYWORD]" "[CITY]"
+site:manta.com "[KEYWORD]" "[CITY]"
+site:europages.com "[KEYWORD]" "[COUNTRY]"
+site:thomasnet.com "[KEYWORD]" "[CITY]"
+site:chamberofcommerce.com "[KEYWORD]" "[CITY]"
+"[KEYWORD]" "[CITY]" "business directory"
+"[KEYWORD]" "[CITY]" "company directory"
+"[KEYWORD]" "[CITY]" "business listings"
+"[KEYWORD]" "[CITY]" "company listings"
+"[KEYWORD]" "[CITY]" "member directory"
+"[KEYWORD]" "[CITY]" "trade association"
+"[KEYWORD]" "[CITY]" "business association"
+"[KEYWORD]" "[CITY]" "chamber of commerce"
+"[KEYWORD]" "[CITY]" "service providers"
+"[KEYWORD]" "[CITY]" "suppliers"
+"[KEYWORD]" "[CITY]" "manufacturers"
+"[KEYWORD]" "[CITY]" "distributors"
+"[KEYWORD]" "[CITY]" "wholesalers"
+"[KEYWORD]" "[CITY]" "exporters"
+"[KEYWORD]" "[CITY]" "importers"
+"[KEYWORD]" "[CITY]" "authorized dealers"
+"[KEYWORD]" "[CITY]" "business partners"
+
+## PDFs and brochures
+"[KEYWORD]" "[CITY]" filetype:pdf "email"
+"[KEYWORD]" "[CITY]" filetype:pdf "contact"
+"[KEYWORD]" "[CITY]" filetype:pdf "company profile"
+"[KEYWORD]" "[CITY]" filetype:pdf "brochure"
+"[KEYWORD]" "[CITY]" filetype:pdf "catalogue"
+"[KEYWORD]" "[CITY]" filetype:pdf "product catalog"
+"[KEYWORD]" "[CITY]" filetype:pdf "service brochure"
+"[KEYWORD]" "[CITY]" filetype:pdf "business profile"
+"[KEYWORD]" "[CITY]" filetype:pdf "corporate profile"
+"[KEYWORD]" "[CITY]" filetype:pdf "exhibitor brochure"
+"[KEYWORD]" "[CITY]" filetype:pdf "sales brochure"
+
+## Country domains
+site:.in "[KEYWORD]" "[CITY]" "email"
+site:.us "[KEYWORD]" "[CITY]" "email"
+site:.uk "[KEYWORD]" "[CITY]" "email"
+site:.co.uk "[KEYWORD]" "[CITY]" "email"
+site:.ca "[KEYWORD]" "[CITY]" "email"
+site:.au "[KEYWORD]" "[CITY]" "email"
+site:.com.au "[KEYWORD]" "[CITY]" "email"
+site:.ae "[KEYWORD]" "[CITY]" "email"
+site:.sg "[KEYWORD]" "[CITY]" "email"
+site:.de "[KEYWORD]" "[CITY]" "email"
+site:.fr "[KEYWORD]" "[CITY]" "email"
+site:.it "[KEYWORD]" "[CITY]" "email"
+site:.es "[KEYWORD]" "[CITY]" "email"
+site:.nl "[KEYWORD]" "[CITY]" "email"
+site:.nz "[KEYWORD]" "[CITY]" "email"
+site:.sa "[KEYWORD]" "[CITY]" "email"
+site:.qa "[KEYWORD]" "[CITY]" "email"
+site:.om "[KEYWORD]" "[CITY]" "email"
+site:.kw "[KEYWORD]" "[CITY]" "email"
+site:.bh "[KEYWORD]" "[CITY]" "email"
+site:.my "[KEYWORD]" "[CITY]" "email"
+site:.pk "[KEYWORD]" "[CITY]" "email"
+site:.bd "[KEYWORD]" "[CITY]" "email"
+site:.za "[KEYWORD]" "[CITY]" "email"
+site:.jp "[KEYWORD]" "[CITY]" "email"
+site:.kr "[KEYWORD]" "[CITY]" "email"
+site:.br "[KEYWORD]" "[CITY]" "email"
+site:.mx "[KEYWORD]" "[CITY]" "email"
+
+## Exclusions
+"[KEYWORD]" "[CITY]" "email" -jobs
+"[KEYWORD]" "[CITY]" "email" -career
+"[KEYWORD]" "[CITY]" "email" -vacancy
+"[KEYWORD]" "[CITY]" "email" -recruitment
+"[KEYWORD]" "[CITY]" "email" -jobs -career -vacancy
+"[KEYWORD]" "[CITY]" "email" -training -course
+"[KEYWORD]" "[CITY]" "email" -news -blog
+"[KEYWORD]" "[CITY]" "email" -college -university
+"[KEYWORD]" "[CITY]" "email" -site:.org
+"[KEYWORD]" "[CITY]" "email" -site:.edu
+"[KEYWORD]" "[CITY]" "email" -site:.gov
+"[KEYWORD]" "[CITY]" "email" -site:.org -site:.edu -site:.gov
+"[KEYWORD]" "[CITY]" "email" -site:facebook.com
+"[KEYWORD]" "[CITY]" "email" -site:instagram.com
+"[KEYWORD]" "[CITY]" "email" -site:linkedin.com
+"[KEYWORD]" "[CITY]" "email" -site:youtube.com
+
+## Boolean search
+"[KEYWORD]" AND "[CITY]" AND "email"
+"[KEYWORD]" "[CITY]" ("email" OR "contact")
+"[KEYWORD]" "[CITY]" ("company" OR "agency")
+"[KEYWORD]" "[CITY]" ("supplier" OR "manufacturer")
+"[KEYWORD]" "[CITY]" ("exporter" OR "importer")
+"[KEYWORD]" "[CITY]" ("contact us" OR "email us")
+"[KEYWORD]" "[CITY]" ("head office" OR "branch office")
+"[KEYWORD]" "[CITY]" ("info@" OR "sales@") -jobs
+"[KEYWORD]" "[CITY]" ("contact" OR "enquiry") -career
+
+## Date filters
+"[KEYWORD]" "[CITY]" "email" after:2026-01-01
+"[KEYWORD]" "[CITY]" "contact" after:2025-01-01
+"[KEYWORD]" "[CITY]" "email" before:2027-01-01
+"[KEYWORD]" "[CITY]" "email" after:2025-01-01 before:2027-01-01
+"[KEYWORD]" "[CITY]" inurl:contact after:2025-01-01
+
+## Wildcards
+"[KEYWORD] * services" "[CITY]" "email"
+"[KEYWORD] * company" "[CITY]" "contact"
+"[KEYWORD] * solutions" "[CITY]" "email"
+"[KEYWORD] * agency" "[CITY]" "contact"
+"[KEYWORD] * suppliers" "[CITY]" "email"
+
+## Combined filters
+"[KEYWORD]" "[CITY]" inurl:contact "[DOMAIN]"
+"[KEYWORD]" "[CITY]" intitle:"Contact Us" "[DOMAIN]"
+"[KEYWORD]" "[CITY]" intext:"email" "[DOMAIN]"
+"[KEYWORD]" "[CITY]" inurl:about "info@"
+"[KEYWORD]" "[CITY]" inurl:contact "sales@"
+"[KEYWORD]" "[CITY]" filetype:pdf "info@"
+"[KEYWORD]" "[CITY]" site:[TLD] "contact"
+"[KEYWORD]" "[CITY]" site:[TLD] inurl:contact
+"[KEYWORD]" "[CITY]" site:[TLD] "[DOMAIN]"
+"[KEYWORD]" "[CITY]" "[COUNTRY]" inurl:contact -jobs
+"[KEYWORD]" "[CITY]" ("info@" OR "sales@") -site:.edu -site:.gov
+"[KEYWORD]" "[CITY]" ("email" OR "contact") -jobs -career -vacancy
+"[KEYWORD]" "[CITY]" ("contact us" OR "get in touch") site:[TLD]
+"[KEYWORD]" "[CITY]" "[COUNTRY]" ("info@" OR "contact@" OR "sales@" OR "office@" OR "enquiry@" OR "gmail.com" OR "yahoo.com" OR "outlook.com") ("contact" OR "email" OR "business enquiries") -jobs -career -vacancy -recruitment -site:.edu -site:.gov
+

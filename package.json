@@ -1,0 +1,19 @@
+{
+  "name": "applogix-ai-email-finder",
+  "version": "1.0.0",
+  "private": true,
+  "workspaces": [
+    "backend",
+    "frontend"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c blue,green \"npm:dev:api\" \"npm:dev:web\"",
+    "dev:api": "npm --workspace backend run dev",
+    "dev:web": "npm --workspace frontend run dev",
+    "build": "npm --workspace frontend run build && npm --workspace backend run check",
+    "test": "npm --workspace backend test"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}

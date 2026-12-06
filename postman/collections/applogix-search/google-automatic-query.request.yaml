@@ -1,0 +1,21 @@
+$kind: http-request
+name: Automatic Google query
+order: 8000
+url: '{{base_url}}/search/preview'
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {"mode":"google","query":"Logistics companies in Moscow","targetEmails":100}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("HTTP 200", function () { pm.response.to.have.status(200); });
+      pm.test("Selects Google without requiring a website list", function () {
+        const data = pm.response.json().data;
+        pm.expect(data.provider).to.equal("google");
+        pm.expect(data.queries.map(item => item.providerQuery)).to.eql(["Logistics companies in Moscow"]);
+      });

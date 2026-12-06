@@ -1,0 +1,32 @@
+use_default_settings: true
+
+general:
+  debug: false
+  instance_name: "AppLogix Search"
+
+search:
+  safe_search: 0
+  formats:
+    - html
+    - json
+  default_lang: en
+
+server:
+  limiter: true
+  image_proxy: false
+
+outgoing:
+  request_timeout: 8.0
+  max_request_timeout: 12.0
+
+# Configure and enable upstream engines through the SearXNG admin/configuration
+# or by adding engines under this setting. Results depend on upstream availability.
+engines:
+  - name: brave
+    engine: brave
+    shortcut: br
+    disabled: false
+  - name: duckduckgo
+    engine: duckduckgo
+    shortcut: ddg
+    disabled: false

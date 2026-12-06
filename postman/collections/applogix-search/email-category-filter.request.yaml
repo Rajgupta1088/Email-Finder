@@ -1,0 +1,15 @@
+$kind: http-request
+name: Email category filter
+order: 11500
+url: '{{base_url}}/emails?category=__postman_category_filter_fixture_missing__&limit=1'
+method: GET
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("A category with no saved emails returns an empty page", function () {
+        pm.response.to.have.status(200);
+        const result = pm.response.json().data;
+        pm.expect(result.emails).to.deep.equal([]);
+        pm.expect(result.pagination.total).to.equal(0);
+      });

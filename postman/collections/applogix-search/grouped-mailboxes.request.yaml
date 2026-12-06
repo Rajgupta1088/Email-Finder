@@ -1,0 +1,17 @@
+$kind: http-request
+name: Grouped public mailboxes
+order: 2000
+url: '{{base_url}}/search/preview'
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {"mode":"formula","formula":"\"logistics\" \"Mumbai\" (\"info@\" OR \"contact@\")"}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("HTTP 200", function () { pm.response.to.have.status(200); });
+      pm.test("Plan contains Mumbai and contact strategy", function () { const data = pm.response.json().data; pm.expect(data.queries.some(query => query.providerQuery.includes("Mumbai"))).to.equal(true); pm.expect(data.strategies).to.have.property("contact"); });

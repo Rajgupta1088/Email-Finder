@@ -1,0 +1,193 @@
+import { randomBytes } from 'node:crypto';
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { describeSearchJob } from './jobStatus.js';
+import { verificationProvider } from './emailVerification.js';
+import { emailCategoryKey, uniqueEmailCategories } from './emailCategories.js';
+
+export function createSqliteStore(DatabaseSync, file) {
+  if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
+  const db = new DatabaseSync(file);
+  db.function('fold_case', { deterministic: true }, value => value.toLowerCase());
+  db.exec(`
+    PRAGMA busy_timeout = 5000;
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, document TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS emails (
+      id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, type TEXT NOT NULL,
+      discovered_at TEXT NOT NULL, document TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS sources (
+      email_id TEXT NOT NULL REFERENCES emails(id) ON DELETE CASCADE,
+      job_id TEXT NOT NULL REFERENCES jobs(id), url TEXT NOT NULL,
+      PRIMARY KEY (email_id, job_id, url)
+    );
+    CREATE INDEX IF NOT EXISTS jobs_created_at ON jobs(created_at);
+    CREATE INDEX IF NOT EXISTS emails_discovered_at ON emails(discovered_at);
+    CREATE INDEX IF NOT EXISTS sources_job_id ON sources(job_id, email_id);
+  `);
+
+  const newId = () => randomBytes(12).toString('hex');
+  const now = () => new Date().toISOString();
+  const readDocument = row => row ? JSON.parse(row.document) : null;
+  const visibleJobs = "json_extract(document, '$.removedAt') IS NULL";
+  const getJob = id => readDocument(db.prepare(`SELECT document FROM jobs WHERE id = ? AND ${visibleJobs}`).get(id));
+  const saveJob = job => db.prepare('UPDATE jobs SET document = ? WHERE id = ?')
+    .run(JSON.stringify({ ...job, updatedAt: now() }), job._id);
+
+  function transaction(run) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = run();
+      db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  const savedCategory = "trim(coalesce(json_extract(emails.document, '$.category'), ''))";
+  const jobCategory = "trim(coalesce(json_extract(jobs.document, '$.category'), ''))";
+
+  function emailFilter({ search = '', emailType = '', searchJobId = '', verificationStatus = '', category = '' }) {
+    const categoryKey = emailCategoryKey(category);
+    const categoryMatch = `EXISTS (SELECT 1 FROM sources JOIN jobs ON jobs.id = sources.job_id
+      WHERE sources.email_id = emails.id AND fold_case(${jobCategory}) = ?${searchJobId ? ' AND sources.job_id = ?' : ''})`;
+    const categoryWhere = searchJobId ? categoryMatch : `(fold_case(${savedCategory}) = ? OR ${categoryMatch})`;
+    const categoryParams = searchJobId ? [categoryKey, searchJobId] : [categoryKey, categoryKey];
+    return [
+      `WHERE (? = '' OR instr(address, ?) > 0) AND (? = '' OR type = ?)
+       AND (? = '' OR EXISTS (SELECT 1 FROM sources WHERE email_id = emails.id AND job_id = ?))
+       AND (? = '' OR CASE WHEN json_extract(document, '$.verification.provider') = ?
+        THEN json_extract(document, '$.verification.status') ELSE 'unverified' END = ?)
+       ${categoryKey ? `AND ${categoryWhere}` : ''}`,
+      [search, search.toLowerCase(), emailType, emailType, searchJobId, searchJobId, verificationStatus, verificationProvider, verificationStatus,
+        ...(categoryKey ? categoryParams : [])]
+    ];
+  }
+
+  return {
+    close: () => db.close(),
+    createJob(input) {
+      const timestamp = now();
+      const job = {
+        ...input, _id: newId(), status: 'queued', progress: { phase: 'Queued', websitesCrawled: 0, emailsExtracted: 0 },
+        totalWebsitesFound: 0, totalEmailsFound: 0, uniqueEmailsFound: 0, failedWebsites: 0,
+        error: null, startedAt: null, completedAt: null, createdAt: timestamp, updatedAt: timestamp, __v: 0
+      };
+      db.prepare('INSERT INTO jobs VALUES (?, ?, ?)').run(job._id, timestamp, JSON.stringify(job));
+      return job;
+    },
+    getJob: id => describeSearchJob(getJob(id)),
+    removeJob(id) {
+      return db.prepare(`UPDATE jobs SET document = json_set(document, '$.removedAt', ?) WHERE id = ? AND ${visibleJobs}`)
+        .run(now(), id).changes > 0;
+    },
+    updateJob(id, { phase, resetWebsiteProgress, ...changes }) {
+      return transaction(() => {
+        const job = getJob(id);
+        if (!job) return;
+        if (resetWebsiteProgress) {
+          Object.assign(job, { totalWebsitesFound: 0, totalEmailsFound: 0, failedWebsites: 0 });
+          Object.assign(job.progress, { websitesCrawled: 0, emailsExtracted: 0 });
+        }
+        saveJob({ ...job, ...changes, progress: { ...job.progress, phase } });
+      });
+    },
+    recordCrawl(id, { emailCount, uniqueEmailsFound, failed }) {
+      transaction(() => {
+        const job = getJob(id);
+        if (!job) return;
+        job.progress.websitesCrawled += 1;
+        job.progress.emailsExtracted += emailCount;
+        job.totalEmailsFound += emailCount;
+        job.failedWebsites += Number(failed);
+        job.uniqueEmailsFound = Math.max(job.uniqueEmailsFound, uniqueEmailsFound);
+        saveJob(job);
+      });
+    },
+    listJobs({ status = '', search = '', page, limit }) {
+      const needle = search.toLowerCase();
+      const statusExpression = `CASE WHEN json_extract(document, '$.status') = 'completed'
+        AND coalesce(json_extract(document, '$.uniqueEmailsFound'), 0) < json_extract(document, '$.targetEmails')
+        THEN 'partial' ELSE json_extract(document, '$.status') END`;
+      const where = `WHERE ${visibleJobs} AND (? = '' OR (${statusExpression}) = ?) AND
+        (? = '' OR instr(fold_case(json_extract(document, '$.category')), ?) > 0
+         OR instr(fold_case(json_extract(document, '$.country')), ?) > 0
+         OR instr(fold_case(json_extract(document, '$.city')), ?) > 0
+         OR instr(fold_case(json_extract(document, '$.query')), ?) > 0)`;
+      const params = [status, status, needle, needle, needle, needle, needle];
+      const { total } = db.prepare(`SELECT count(*) AS total FROM jobs ${where}`).get(...params);
+      const jobs = db.prepare(`SELECT document FROM jobs ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
+        .all(...params, limit, (page - 1) * limit).map(readDocument);
+      return { jobs: jobs.map(describeSearchJob), total };
+    },
+    saveEmail(email, searchJobId) {
+      transaction(() => {
+        const timestamp = now();
+        const record = { ...email, _id: newId(), discoveredAt: timestamp };
+        db.prepare('INSERT INTO emails VALUES (?, ?, ?, ?, ?) ON CONFLICT(address) DO NOTHING')
+          .run(record._id, record.normalizedEmail, record.emailType, timestamp, JSON.stringify(record));
+        const { id } = db.prepare('SELECT id FROM emails WHERE address = ?').get(record.normalizedEmail);
+        db.prepare('INSERT INTO sources VALUES (?, ?, ?) ON CONFLICT DO NOTHING').run(id, searchJobId, email.sourceUrl);
+      });
+    },
+    listEmailCategories() {
+      const rows = db.prepare(`SELECT ${savedCategory} AS category FROM emails UNION
+        SELECT ${jobCategory} AS category FROM jobs WHERE EXISTS (SELECT 1 FROM sources WHERE sources.job_id = jobs.id)`).all();
+      return uniqueEmailCategories(rows.map(row => row.category));
+    },
+    listEmails({ page, limit, forJob = false, ...filter }) {
+      const [where, params] = emailFilter(filter);
+      const { total } = db.prepare(`SELECT count(*) AS total FROM emails ${where}`).get(...params);
+      const rows = db.prepare(`SELECT document FROM emails ${where} ORDER BY ${forJob ? 'address' : 'discovered_at DESC'} LIMIT ? OFFSET ?`)
+        .all(...params, limit, (page - 1) * limit).map(readDocument);
+      const jobId = filter.searchJobId;
+      const categoryKey = emailCategoryKey(filter.category);
+      const sources = db.prepare(`SELECT sources.job_id, sources.url, ${jobCategory} AS category
+        FROM sources LEFT JOIN jobs ON jobs.id = sources.job_id WHERE sources.email_id = ? ORDER BY sources.job_id, sources.url`);
+      const emails = rows.map(({ _id, email, normalizedEmail, emailType, sourceUrl, discoveredAt, verification, ...context }) => {
+        const memberships = sources.all(_id);
+        const source = jobId ? memberships.find(entry => entry.job_id === jobId) :
+          categoryKey ? memberships.find(entry => emailCategoryKey(entry.category) === categoryKey) : null;
+        const categories = uniqueEmailCategories(jobId ? [source?.category || context.category] :
+          [context.category, ...memberships.map(membership => membership.category)]);
+        const result = { _id, email, normalizedEmail, emailType, sourceUrl: source?.url || sourceUrl, discoveredAt, categories };
+        if (verification?.provider === verificationProvider) result.verification = verification;
+        if (forJob) return result;
+        const searchJobIds = [...new Set(memberships.map(row => row.job_id))];
+        return { ...result, ...context, searchJobIds };
+      });
+      return { emails, total };
+    },
+    getEmailsByIds(ids) {
+      if (!ids.length) return [];
+      return db.prepare(`SELECT address FROM emails WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids).map(row => row.address);
+    },
+    getEmailVerifications(addresses) {
+      if (!addresses.length) return [];
+      return db.prepare(`SELECT address, document FROM emails WHERE address IN (${addresses.map(() => '?').join(',')})`)
+        .all(...addresses).map(row => ({ address: row.address, verification: readDocument(row).verification }));
+    },
+    saveEmailVerifications(results) {
+      const statement = db.prepare("UPDATE emails SET document = json_set(document, '$.verification', json(?)) WHERE address = ? AND coalesce(json_extract(document, '$.verification.checkedAt'), '') <= ?");
+      transaction(() => {
+        for (const { address, verification } of results) statement.run(JSON.stringify(verification), address, verification.checkedAt);
+      });
+    },
+    exportEmails(filter) {
+      const [where, params] = emailFilter(filter);
+      return db.prepare(`SELECT address FROM emails ${where} ORDER BY address`).all(...params).map(row => row.address);
+    },
+    deleteEmail(id) {
+      return db.prepare('DELETE FROM emails WHERE id = ?').run(id).changes > 0;
+    },
+    stats(today) {
+      const { totalEmails, emailsToday } = db.prepare('SELECT count(*) AS totalEmails, count(CASE WHEN discovered_at >= ? THEN 1 END) AS emailsToday FROM emails').get(today.toISOString());
+      const { totalJobs } = db.prepare(`SELECT count(*) AS totalJobs FROM jobs WHERE ${visibleJobs}`).get();
+      const recentSearches = db.prepare(`SELECT document FROM jobs WHERE ${visibleJobs} ORDER BY created_at DESC LIMIT 5`).all().map(readDocument);
+      return { totalEmails, totalJobs, emailsToday, recentSearches: recentSearches.map(describeSearchJob) };
+    }
+  };
+}

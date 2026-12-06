@@ -1,0 +1,22 @@
+$kind: http-request
+name: Selected company websites
+order: 7000
+url: '{{base_url}}/search/test-query'
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {"mode":"websites","query":"Logistics companies in Moscow","websiteUrls":["company.test","https://company.test/#top","https://another-company.test/contact"]}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("HTTP 200", function () { pm.response.to.have.status(200); });
+      pm.test("Uses the supplied sites, with duplicate URLs removed", function () {
+        const data = pm.response.json().data;
+        pm.expect(data.provider).to.equal("websites");
+        pm.expect(data.resultCount).to.equal(2);
+        pm.expect(data.websites.map(item => item.url)).to.eql(["https://company.test/", "https://another-company.test/contact"]);
+      });

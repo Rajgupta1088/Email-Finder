@@ -1,0 +1,22 @@
+$kind: http-request
+name: Specific website preset test
+order: 6000
+url: '{{base_url}}/search/test-query'
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {"mode":"formula","formula":"site:harbour-freight.com inurl:contact \"info@\""}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("HTTP 200", function () { pm.response.to.have.status(200); });
+      pm.test("Returns one explicit crawl candidate", function () {
+        const data = pm.response.json().data;
+        pm.expect(data.resultCount).to.equal(1);
+        pm.expect(data.query.directUrl).to.equal("https://harbour-freight.com/");
+        pm.expect(data.websites[0].url).to.equal(data.query.directUrl);
+      });

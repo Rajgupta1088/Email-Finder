@@ -1,0 +1,25 @@
+$kind: http-request
+name: Auto Finder web research
+order: 10500
+url: '{{base_url}}/search/preview'
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {"mode":"category","category":"Logistics","city":"Ghaziabad","country":"India","targetEmails":20,"targetBasis":"published","webResearch":true,"scanAll":true}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Plans web search variants and local directories for Auto Finder", function () {
+        pm.response.to.have.status(200);
+        const plan = pm.response.json().data;
+        pm.expect(plan.provider).to.not.equal("wikidata");
+        pm.expect(plan.queries[0].query).to.include("Ghaziabad");
+        pm.expect(plan.queries[1].query).to.include("Ghaziabad");
+        pm.expect(plan.queries[1].directory).to.be.undefined;
+        pm.expect(plan.queries.some(item => item.source === "overture")).to.equal(true);
+        pm.expect(plan.queries.filter(item => !item.directory).length).to.be.greaterThan(1);
+      });

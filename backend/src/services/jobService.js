@@ -1,0 +1,393 @@
+﻿import mongoose from 'mongoose';
+import { config } from '../config.js';
+import { crawlWebsite, relevantBusinessEmail, runWithConcurrency } from './crawlerService.js';
+import { searchWebsiteBatches } from './searchService.js';
+import { getStore } from './store.js';
+import { logger } from '../utils/logger.js';
+import { verificationBatchSize, verificationStates, verifyStoredEmails } from './emailVerification.js';
+import { formulaContactPaths, matchesFormulaSite, matchesFormulaAddress, parseSearchFormula } from './searchFormula.js';
+
+import { isAllowedEmail } from './emailExtraction.js';
+import { companyWebsiteCandidates } from './businessSiteResearch.js';
+
+const activeSearches = new Set();
+const pendingSearches = [];
+let runningSearches = 0;
+
+const personalDomains = new Set([
+  'gmail.com', 'googlemail.com', 'yahoo.com', 'yahoo.co.uk', 'ymail.com',
+  'outlook.com', 'hotmail.com', 'hotmail.co.uk', 'live.com', 'icloud.com',
+  'me.com', 'aol.com', 'proton.me', 'protonmail.com', 'gmx.com', 'gmx.net',
+  'mail.com', 'yandex.com', 'yandex.ru'
+]);
+
+const isEmailTypeAllowed = (email, emailType) => {
+  const domain = email.toLowerCase().split('@').at(-1);
+  const isGmail = domain === 'gmail.com';
+  return emailType === 'all' || (emailType === 'gmail' && isGmail) ||
+    (emailType === 'business' && !personalDomains.has(domain));
+};
+
+function buildEmailRecord({ email, sourceUrl }, job) {
+  const normalizedEmail = email.toLowerCase();
+  const domain = normalizedEmail.split('@').at(-1);
+  const emailType = domain === 'gmail.com' ? 'gmail' : personalDomains.has(domain) ? 'other' : 'business';
+  return {
+    email: normalizedEmail,
+    normalizedEmail,
+    emailType,
+    sourceUrl,
+    category: job.category,
+    country: job.country,
+    city: job.city
+  };
+}
+
+export async function processSearchJob(jobId, {
+  store = getStore(), findBatches = searchWebsiteBatches, crawl = crawlWebsite, resume = false,
+  verify = verifyStoredEmails, settings = config
+} = {}) {
+  const job = await store.getJob(jobId);
+  if (!job || (resume && !['queued', 'searching', 'discovering', 'extracting'].includes(job.status))) return;
+  const startedAt = Date.now();
+  const signal = AbortSignal.timeout(settings.jobMaxRuntimeMs);
+  const verificationRequired = job.verificationRequired === true;
+  const verifiedTarget = verificationRequired && job.targetBasis !== 'published';
+  const businessResearch = job.mode === 'category' && job.webResearch === true;
+  const backgroundVerification = businessResearch && verificationRequired && !verifiedTarget;
+  const scanAll = job.scanAll === true;
+  const domains = new Set();
+  const seeds = new Set();
+  const pages = new Set();
+  const pagesByHost = new Map();
+  const processedHosts = new Set();
+  const jobEmails = new Set(resume ? await store.exportEmails({ searchJobId: jobId }) : []);
+  const pendingEmails = new Set();
+  const verifiedEmails = new Set(resume && verificationRequired ? await store.exportEmails({ searchJobId: jobId, verificationStatus: 'verified' }) : []);
+  const checked = new Map();
+  const execution = {
+    provider: job.mode === 'google' ? 'google' : settings.searchProvider, generatedQueries: 0, completedQueries: 0, searchResults: 0, resultPages: 0,
+    uniqueWebsites: 0, websitesProcessed: 0, emailsExtracted: 0, duplicatesRemoved: 0, failedRequests: 0,
+    requests: 0, pages: 0, strategy: null, logs: [], queries: [], warnings: []
+  };
+  let budgetReason;
+  let sourceIncomplete = false;
+  let status = 'searching';
+  let phase = 'Finding public business websites';
+  let progressWrite = Promise.resolve();
+  let verificationWork = Promise.resolve();
+  let pendingVerification = 0;
+  let verificationFailed = false;
+  const targetReached = () => (verifiedTarget ? verifiedEmails.size : jobEmails.size) >= job.targetEmails;
+  const shouldStopDiscovery = () => !scanAll && (verifiedTarget ? targetReached() :
+    jobEmails.size + pendingEmails.size >= job.targetEmails);
+  const log = (message, type = 'info') => {
+    execution.logs.push({ at: new Date().toISOString(), message, type });
+    if (execution.logs.length > 80) execution.logs.shift();
+  };
+  function flush(changes = {}) {
+    const verification = Object.fromEntries(verificationStates.map(state => [state, 0]));
+    let domainValidatedEmails = 0;
+    for (const verdict of checked.values()) {
+      verification[verdict.status] += 1;
+      if (verdict.domainValidated === true || verdict.status === 'verified') domainValidatedEmails += 1;
+    }
+    verification.unverified = Math.max(0, jobEmails.size - checked.size);
+    const update = structuredClone({
+      status, phase, totalWebsitesFound: domains.size, uniqueEmailsFound: jobEmails.size,
+      ...(verificationRequired ? { verifiedEmailsFound: verifiedEmails.size } : {}),
+      execution: { ...execution, verification, domainValidatedEmails, uniqueBusinessEmails: jobEmails.size, remaining: {
+        queries: Math.max(0, settings.searchMaxQueries - execution.completedQueries),
+        providerRequests: Math.max(0, settings.searchMaxRequests - execution.requests),
+        websites: Math.max(0, settings.searchMaxResults - domains.size),
+        crawlPages: Math.max(0, settings.searchMaxCrawlPages - execution.pages),
+        timeMs: Math.max(0, settings.jobMaxRuntimeMs - (Date.now() - startedAt))
+      } },
+      ...changes
+    });
+    const write = progressWrite.then(() => store.updateJob(jobId, update));
+    progressWrite = write.catch(() => {});
+    return write;
+  }
+  async function event(entry) {
+    switch (entry.type) {
+      case 'plan':
+        execution.provider = entry.provider;
+        execution.queries = entry.queries.map(({ strategy, query, providerQuery }) => ({ strategy, query, providerQuery }));
+        execution.generatedQueries = entry.queries.length;
+        execution.warnings = entry.warnings;
+        break;
+      case 'query':
+        execution.strategy = entry.item.strategy;
+        phase = entry.item.source === 'overture' ? 'Finding company websites in Overture Places' :
+          entry.item.source === 'face' ? 'Finding company websites in the FACE fintech directory' :
+          job.mode === 'websites' ? 'Preparing selected company websites' :
+          execution.provider === 'google' ? 'Searching Google for public business websites' : 'Searching public business sources';
+        if (!entry.item.directory && job.webResearch && execution.provider === 'exa') phase = 'Searching the open web for company websites';
+        log(entry.item.query);
+        break;
+      case 'page':
+        execution.searchResults += entry.resultCount;
+        if (entry.providerPage) execution.resultPages += 1;
+        break;
+      case 'complete':
+        execution.completedQueries += 1;
+        sourceIncomplete ||= entry.rejected === true;
+        break;
+      case 'request': execution.requests += 1; break;
+      case 'failure': execution.failedRequests += 1; break;
+      case 'limit': budgetReason = entry.message; break;
+      case 'warning': execution.warnings = [...execution.warnings, entry.message]; break;
+      default: break;
+    }
+    if (entry.message && entry.type !== 'limit') log(entry.message, ['failure', 'warning'].includes(entry.type) ? 'warning' : 'info');
+    await flush();
+  }
+  async function save(address, records) {
+    for (const record of records) await store.saveEmail(record, jobId);
+    jobEmails.add(address);
+  }
+  function recordVerdict(address, verdict) {
+    if (!verificationStates.includes(verdict?.status)) return;
+    checked.set(address, verdict);
+    if (verdict.status === 'verified') verifiedEmails.add(address);
+  }
+  async function verifyCandidates(candidates, newContacts) {
+    const limitByVerifiedTarget = verifiedTarget && !scanAll;
+    if (!verificationRequired || !candidates.length || (limitByVerifiedTarget && targetReached()) || (signal.aborted && !newContacts)) return;
+    if (!backgroundVerification) {
+      phase = 'Checking mail servers for saved addresses';
+      await flush();
+    }
+    for (let index = 0; index < candidates.length && (!limitByVerifiedTarget || !targetReached());) {
+      if (signal.aborted) {
+        if (newContacts) {
+          for (const address of candidates.slice(index)) await save(address, newContacts.get(address));
+        }
+        break;
+      }
+      const size = limitByVerifiedTarget ? Math.min(verificationBatchSize, job.targetEmails - verifiedEmails.size) : verificationBatchSize;
+      const batch = candidates.slice(index, index + size);
+      if (newContacts) {
+        for (const address of batch) await save(address, newContacts.get(address));
+      }
+      const results = verify === verifyStoredEmails ? await verify(store, batch, undefined, { signal }) : await verify(store, batch);
+      for (const [address, verdict] of results) recordVerdict(address, verdict);
+      index += size;
+      await flush();
+    }
+  }
+  function queueVerification(addresses) {
+    if (!addresses.length) return;
+    pendingVerification += addresses.length;
+    verificationWork = verificationWork.then(() => verifyCandidates(addresses)).catch(() => {
+      if (verificationFailed) return;
+      verificationFailed = true;
+      const message = 'Some saved addresses could not be checked automatically.';
+      execution.warnings.push(message);
+      log(message, 'warning');
+    }).finally(() => { pendingVerification -= addresses.length; });
+  }
+  async function finishVerification() {
+    if (!pendingVerification) return;
+    status = 'extracting';
+    phase = 'Finishing mailbox verification';
+    await flush();
+    await verificationWork;
+  }
+  const hostOf = url => url.hostname.replace(/^www\./, '').replace(/\.$/, '');
+  function reservePage(url) {
+    if (signal.aborted || pages.has(url)) return false;
+    if (execution.pages >= settings.searchMaxCrawlPages) {
+      budgetReason = 'The public page budget was reached.';
+      return false;
+    }
+    const host = hostOf(new URL(url));
+    const used = pagesByHost.get(host) || 0;
+    if (used >= settings.crawlMaxPagesPerDomain) return false;
+    pagesByHost.set(host, used + 1);
+    pages.add(url);
+    execution.pages += 1;
+    return true;
+  }
+
+  try {
+    const formula = job.mode === 'formula' ? parseSearchFormula(job.query) : null;
+    const preferredPaths = formulaContactPaths(formula);
+    const allows = url => {
+      const source = URL.parse(url);
+      return source && ['http:', 'https:'].includes(source.protocol) && !source.username && !source.password &&
+        matchesFormulaSite(source, formula);
+    };
+    if (resume && typeof store.getEmailVerifications === 'function') {
+      for (const { address, verification } of await store.getEmailVerifications([...jobEmails])) recordVerdict(address, verification);
+      log('Resumed after restart. Saved contacts are included.');
+    }
+    await flush({ startedAt: resume && job.startedAt ? job.startedAt : new Date(), resetWebsiteProgress: resume, error: null, errorCode: null });
+    if (resume) {
+      const unchecked = [...jobEmails].filter(address => !verifiedEmails.has(address));
+      if (backgroundVerification) queueVerification(unchecked);
+      else await verifyCandidates(unchecked);
+    }
+    const batches = shouldStopDiscovery() ? [] : findBatches(job, formula, { event, signal, settings });
+    for await (const candidates of batches) {
+      if (signal.aborted) break;
+      const websites = [];
+      for (const candidate of businessResearch ? companyWebsiteCandidates(candidates) : candidates) {
+        if (!allows(candidate.url)) continue;
+        const url = new URL(candidate.url);
+        url.hash = '';
+        const host = hostOf(url);
+        const known = domains.has(host);
+        if (!known && domains.size >= settings.searchMaxResults) {
+          budgetReason = 'The website budget was reached.';
+          continue;
+        }
+        if (seeds.has(url.href) || pages.has(url.href) || (known && ((url.pathname === '/' && !url.search) || !verificationRequired))) continue;
+        seeds.add(url.href);
+        domains.add(host);
+        websites.push({ ...candidate, url: url.href, singlePage: known });
+      }
+      execution.uniqueWebsites = domains.size;
+      if (!websites.length) continue;
+      status = 'extracting';
+      phase = 'Scanning permitted public pages';
+      await flush();
+      const newContacts = new Map();
+      await runWithConcurrency(websites, settings.crawlConcurrency, async website => {
+        if (shouldStopDiscovery() || signal.aborted || execution.pages >= settings.searchMaxCrawlPages) return;
+        const selectedHost = hostOf(new URL(website.url));
+        const allowPage = url => allows(url) && (job.mode !== 'websites' || hostOf(new URL(url)) === selectedHost);
+        const matches = (result, page) => isAllowedEmail(result.email) && allowPage(result.sourceUrl) &&
+          isEmailTypeAllowed(result.email, job.emailType || 'all') &&
+          matchesFormulaAddress(result.email, formula, { sourceUrl: result.sourceUrl, page, emailDomains: job.emailDomains });
+        const { emails, failed, failures, attempts, extracted, duplicates } = await crawl(website.url, {
+          signal, reservePage, singlePage: website.singlePage, allowUrl: allowPage, visitedPage: url => pages.has(url), preferredPaths, businessResearch,
+          acceptContact: (result, page, publishedLink) => matches(result, page) &&
+            relevantBusinessEmail(result.email, result.sourceUrl, { page, publishedLink, official: website.official,
+              explicitDomain: Boolean(job.emailDomains?.length || formula?.emailDomains.length) })
+        });
+        const count = extracted ?? emails.length;
+        execution.emailsExtracted += count;
+        execution.failedRequests += failures ?? Number(failed);
+        execution.duplicatesRemoved += duplicates || 0;
+        if (attempts === 0) return;
+        processedHosts.add(selectedHost);
+        execution.websitesProcessed = processedHosts.size;
+        if (failed) log(`Could not read every permitted page on ${new URL(website.url).hostname}.`, 'warning');
+        for (const result of emails) {
+          if (!matches(result)) continue;
+          const record = buildEmailRecord(result, job);
+          const key = record.normalizedEmail;
+          if (jobEmails.has(key)) {
+            execution.duplicatesRemoved += 1;
+            await store.saveEmail(record, jobId);
+          } else if (verifiedTarget) {
+            const sources = newContacts.get(key);
+            if (sources) {
+              execution.duplicatesRemoved += 1;
+              if (!sources.some(source => source.sourceUrl === record.sourceUrl)) sources.push(record);
+            } else newContacts.set(key, [record]);
+          } else {
+            const pending = pendingEmails.has(key);
+            if (pending) execution.duplicatesRemoved += 1;
+            else if (shouldStopDiscovery()) continue;
+            if (!pending) pendingEmails.add(key);
+            try {
+              await save(key, [record]);
+              if (verificationRequired) newContacts.set(key, [record]);
+            } finally {
+              pendingEmails.delete(key);
+            }
+          }
+        }
+        await store.recordCrawl(jobId, { emailCount: count, uniqueEmailsFound: jobEmails.size, failed });
+        await flush();
+      });
+      const addresses = [...newContacts.keys()];
+      if (backgroundVerification) queueVerification(addresses);
+      else await verifyCandidates(addresses, verifiedTarget ? newContacts : undefined);
+      if (shouldStopDiscovery() || signal.aborted || execution.pages >= settings.searchMaxCrawlPages) break;
+      if (domains.size >= settings.searchMaxResults) {
+        budgetReason = 'The website budget was reached.';
+        break;
+      }
+      status = 'searching';
+      phase = job.mode === 'websites' ? 'Preparing more selected websites' : 'Finding more public business websites';
+      await flush();
+    }
+    await finishVerification();
+    if (targetReached()) {
+      status = 'completed';
+      phase = verifiedTarget ? 'Verified email target reached' : 'Email target reached';
+      if (scanAll) {
+        if (signal.aborted || execution.pages >= settings.searchMaxCrawlPages || budgetReason) {
+          phase = 'Email target reached. Search limit reached';
+        } else if (sourceIncomplete) {
+          phase = 'Email target reached. Some sources unavailable';
+        } else {
+          phase = 'Email target reached. Available sources exhausted';
+        }
+      }
+    } else {
+      status = 'partial';
+      if (signal.aborted) phase = 'Search time limit reached';
+      else if (budgetReason || execution.pages >= settings.searchMaxCrawlPages) phase = 'Search budget exhausted';
+      else if (execution.warnings.length && execution.failedRequests && execution.searchResults === 0) phase = 'Search provider returned incomplete results';
+      else if (sourceIncomplete && jobEmails.size) phase = 'Some sources unavailable. Results saved';
+      else if (execution.generatedQueries && execution.searchResults === 0) phase = 'No matching search results';
+      else if (execution.failedRequests && !jobEmails.size) phase = 'No business emails found. Some requests failed';
+      else phase = 'Available sources exhausted';
+    }
+    if (budgetReason && (scanAll || status !== 'completed')) log(budgetReason);
+    log(phase);
+    await flush({ completedAt: new Date() });
+  } catch (error) {
+    await verificationWork;
+    const budgetEnded = error.code === 'SEARCH_BUDGET' || signal.aborted;
+    if (!budgetEnded) logger.error({ code: error.code, message: error.message, jobId: String(jobId) }, 'Search job failed');
+    const reachedAtLimit = budgetEnded && scanAll && targetReached();
+    status = reachedAtLimit ? 'completed' : budgetEnded || jobEmails.size ? 'partial' : 'failed';
+    phase = reachedAtLimit ? 'Email target reached. Search limit reached' :
+      budgetEnded ? (signal.aborted ? 'Search time limit reached' : 'Search budget exhausted') :
+      error.code === 'PROVIDER_RATE_LIMIT' ? 'Search provider is cooling down' :
+      error.code === 'UNSUPPORTED_QUERY' ? 'Query unsupported' : 'Search interrupted';
+    log(budgetEnded ? phase : error.message, budgetEnded ? 'info' : 'error');
+    await flush({ error: budgetEnded ? null : error.message, errorCode: error.code || 'SEARCH_FAILED', completedAt: new Date() });
+  }
+}
+
+export function queueSearchJob(jobId) {
+  const id = String(jobId);
+  if (activeSearches.has(id)) return;
+  activeSearches.add(id);
+  pendingSearches.push(jobId);
+  runQueuedSearches();
+}
+
+function runQueuedSearches() {
+  while (pendingSearches.length && runningSearches < config.jobConcurrency) {
+    const jobId = pendingSearches.shift();
+    runningSearches += 1;
+    setImmediate(async () => {
+      try {
+        await processSearchJob(jobId);
+      } catch (error) {
+        logger.error({ err: error, jobId: String(jobId) }, 'Unhandled background search error');
+      } finally {
+        activeSearches.delete(String(jobId));
+        runningSearches -= 1;
+        runQueuedSearches();
+      }
+    });
+  }
+}
+
+export function isSearchJobActive(id) {
+  return activeSearches.has(id);
+}
+
+export function isValidObjectId(value) {
+  return mongoose.isValidObjectId(value);
+}
+

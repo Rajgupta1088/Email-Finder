@@ -1,0 +1,62 @@
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  searxng:
+    image: searxng/searxng:latest
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./searxng:/etc/searxng:rw
+    environment:
+      SEARXNG_BASE_URL: http://localhost:8080/
+      SEARXNG_SECRET: ${SEARXNG_SECRET:?Set SEARXNG_SECRET in .env}
+  api:
+    build:
+      context: .
+      target: api
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      CLIENT_ORIGIN: ${DOCKER_CLIENT_ORIGIN:-http://localhost:3000}
+      MONGO_URI: mongodb://mongo:27017/email_finder
+      SEARCH_PROVIDER: searxng
+      SEARXNG_URL: http://searxng:8080
+      SEARXNG_TIMEOUT_MS: ${SEARXNG_TIMEOUT_MS:-12000}
+      SEARCH_MAX_RESULTS: ${SEARCH_MAX_RESULTS:-1000}
+      CRAWL_CONCURRENCY: ${CRAWL_CONCURRENCY:-3}
+      CRAWL_TIMEOUT_MS: ${CRAWL_TIMEOUT_MS:-10000}
+      CRAWL_MAX_PAGE_BYTES: ${CRAWL_MAX_PAGE_BYTES:-1500000}
+      CRAWL_MAX_PAGES_PER_DOMAIN: ${CRAWL_MAX_PAGES_PER_DOMAIN:-5}
+      CRAWL_DOMAIN_DELAY_MS: ${CRAWL_DOMAIN_DELAY_MS:-1000}
+      CRAWL_MAX_REDIRECTS: ${CRAWL_MAX_REDIRECTS:-4}
+      JOB_MAX_RUNTIME_MS: ${JOB_MAX_RUNTIME_MS:-900000}
+    ports:
+      - "4000:4000"
+    depends_on:
+      mongo:
+        condition: service_healthy
+  web:
+    build:
+      context: .
+      target: web
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    depends_on:
+      - api
+
+volumes:
+  mongo_data:

@@ -1,0 +1,25 @@
+$kind: http-request
+name: Category company discovery
+order: 9500
+url: '{{base_url}}/search/preview'
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {"mode":"category","category":"Logistics companies","country":"India","city":"Mumbai","targetEmails":25,"targetBasis":"published","scanAll":true}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Accepts a custom target", function () { pm.response.to.have.status(200); });
+      pm.test("Overture lookup leads the category search plan", function () {
+        const plan = pm.response.json().data;
+        pm.expect(plan.queries[0].source).to.equal("overture");
+        pm.expect(plan.queries[0].query).to.include("Logistics companies, Mumbai, India");
+      });
+      pm.test("Category Search only shows relevant warnings", function () {
+        const plan = pm.response.json().data;
+        pm.expect(plan.warnings.some(warning => /Wikidata.*search operators/i.test(warning))).to.equal(false);
+      });
