@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Email Finder Google Capture</title>
+  <style>
+    body { width: 310px; margin: 0; padding: 16px; font: 14px/1.5 system-ui, sans-serif; color: #18253c; }
+    h1 { margin: 0 0 10px; font-size: 18px; }
+    p { margin: 8px 0; overflow-wrap: anywhere; }
+    label { display: flex; align-items: center; justify-content: space-between; margin: 12px 0; }
+    label[hidden] { display: none; }
+    input { width: 60px; padding: 5px; font: inherit; }
+    button { width: 100%; padding: 9px; color: white; background: #5140e2; border: 0; border-radius: 6px; font: inherit; cursor: pointer; }
+    button + button { margin-top: 8px; }
+    button:disabled { background: #807b9a; cursor: default; }
+    [role="alert"] { color: #9d2235; }
+  </style>
+</head>
+<body>
+  <h1>Google page capture</h1>
+  <p id="instructions"></p>
+  <p id="progress" role="status"></p>
+  <label id="page-limit"><span id="page-limit-label">Maximum pages</span> <input id="limit" type="number" min="1" max="10" step="1" value="3"></label>
+  <label id="email-target">Target emails (optional) <input id="target" type="number" min="1" max="1000" step="1"></label>
+  <button id="action" type="button" disabled>Loading…</button>
+  <button id="resume" type="button" hidden>Resume capture</button>
+  <button id="import" type="button" hidden>Import captured pages</button>
+  <p id="message" role="alert"></p>
+  <script src="popup.js" type="module"></script>
+</body>
+</html>

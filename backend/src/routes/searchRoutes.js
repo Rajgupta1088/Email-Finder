@@ -7,6 +7,7 @@ import { verificationStates } from '../services/emailVerification.js';
 import { isEmailDomain, normalizeDomain, parseSearchFormula } from '../services/searchFormula.js';
 import { previewSearch, requireSearchConfiguration, testSearch } from '../services/searchService.js';
 import { SearchProviderError } from '../services/searchProviders.js';
+import { maxGoogleResultPages, readGoogleResultText } from '../services/googleSearch.js';
 import { strategyLabels } from '../services/searchPlan.js';
 import { searchLocationOptions } from '../services/searchLocations.js';
 
@@ -76,6 +77,9 @@ const googleSchema = z.object({
   targetEmails,
   emailType: z.enum(['all', 'gmail', 'business']).default('all')
 });
+const googleResultTextSchema = googleSchema.pick({ query: true }).extend({
+  maxPages: z.number().int().min(1).max(maxGoogleResultPages)
+});
 const startSchema = z.discriminatedUnion('mode', [categorySchema, formulaSchema, websitesSchema, googleSchema]);
 
 function parseCriteria(body, defaultTarget) {
@@ -119,6 +123,21 @@ router.post('/test-query', async (req, res, next) => {
     res.json({ success: true, data: await testSearch(criteria, formula) });
   } catch (error) {
     next(error);
+  }
+});
+
+router.post('/google-results', async (req, res, next) => {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  res.once('close', abort);
+  try {
+    const { query, maxPages } = googleResultTextSchema.parse(req.body);
+    const data = await readGoogleResultText(query, maxPages, { signal: controller.signal });
+    if (!controller.signal.aborted) res.json({ success: true, data });
+  } catch (error) {
+    if (!controller.signal.aborted) next(error);
+  } finally {
+    res.off('close', abort);
   }
 });
 

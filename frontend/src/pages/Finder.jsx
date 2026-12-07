@@ -6,12 +6,15 @@ import {
 } from '@mui/material';
 import SearchRoundedIcon from '@mui/icons-material/SearchRounded';
 import DownloadRoundedIcon from '@mui/icons-material/DownloadRounded';
+import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded';
+import { maxCapturePages, maxCaptureQueries, maxCaptureText, maxEmailTarget, maxPagesPerQuery } from '../../../chrome-extension/research-text.js';
 import { api, errorMessage, searchError } from '../api.js';
 import { ExecutionDetails, FormulaControls } from '../components/FormulaControls.jsx';
-import GoogleResearch from '../components/GoogleResearch.jsx';
+import GoogleResearch, { ResearchEmailList, ResearchPasteField } from '../components/GoogleResearch.jsx';
+import GoogleResultReader from '../components/GoogleResultReader.jsx';
 import PlacesSearch from '../components/PlacesSearch.jsx';
 import { templateFields } from '../components/formulaTemplates.js';
-import { extractResearchText } from '../research.js';
+import { extractResearchText, googleResearchUrl, researchPasteLimit } from '../research.js';
 
 const targets = [50, 100, 250, 500, 1000];
 const maxWebsiteUrls = 50;
@@ -27,32 +30,60 @@ export default function Finder() {
   const [mode, setMode] = useState('category');
   const [form, setForm] = useState({ category: '', country: '', state: '', city: '', formula: '', formulaCountry: '',
     targetEmails: 100, categoryTarget: '100', emailType: 'business', scanAll: false, expandLocations: true, formulaDomains: [], strategies: [],
-    googleQuery: '', googleEmailType: 'all', websiteUrls: '', websiteEmailType: 'all', researchFormula: null, researchText: '' });
+    googleQuery: '', googleEmailType: 'all', googleSearchSource: 'links', googleResultText: '',
+    websiteUrls: '', websiteEmailType: 'all', researchFormula: null, researchText: '' });
   const [job, setJob] = useState(null);
   const [error, setError] = useState('');
+  const [chromeCapture, setChromeCapture] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [locationOptions, setLocationOptions] = useState({ states: [], cities: [] });
   const active = Boolean(job && !terminalStatuses.includes(job.status));
   const categoryMode = mode === 'category';
   const formulaMode = mode === 'formula';
   const googleMode = mode === 'google';
+  const googleLinksMode = googleMode && form.googleSearchSource === 'links';
   const placesMode = mode === 'places';
   const websiteMode = mode === 'websites';
   const researchMode = mode === 'research';
-  const scansWebsites = websiteMode || researchMode;
+  const scansWebsites = websiteMode || researchMode || googleLinksMode;
   const usesLocation = categoryMode || formulaMode;
   const googleQuery = form.googleQuery.trim();
   const findings = useMemo(() => extractResearchText(form.researchText), [form.researchText]);
-  const websiteUrls = researchMode ? findings.websites : [...new Set(form.websiteUrls.split(/\r?\n/).map(url => url.trim()).filter(Boolean))];
+  const gmailCapture = chromeCapture?.gmailOnly;
+  const googleFindings = useMemo(() => extractResearchText(form.googleResultText, gmailCapture), [form.googleResultText, gmailCapture]);
+  const googleResultUrls = googleFindings.websites;
+  const websiteUrls = googleLinksMode ? googleResultUrls : researchMode ? findings.websites :
+    [...new Set(form.websiteUrls.split(/\r?\n/).map(url => url.trim()).filter(Boolean))];
   const invalidWebsites = scansWebsites && (!websiteUrls.length || websiteUrls.length > maxWebsiteUrls);
   const categoryTarget = Number(form.categoryTarget);
   const invalidCategoryTarget = categoryMode && (!Number.isInteger(categoryTarget) || categoryTarget < 1 || categoryTarget > 1000);
-  const emailTypeKey = scansWebsites ? 'websiteEmailType' : googleMode ? 'googleEmailType' : 'emailType';
+  const emailTypeKey = googleMode ? 'googleEmailType' : scansWebsites ? 'websiteEmailType' : 'emailType';
   const countryKey = formulaMode ? 'formulaCountry' : 'country';
   const formulaPayload = useMemo(() => ({
     mode: 'formula', formula: form.formula, country: form.formulaCountry, targetEmails: form.targetEmails,
     emailDomains: form.formulaDomains, strategies: form.strategies
   }), [form.formula, form.formulaCountry, form.targetEmails, form.formulaDomains, form.strategies]);
+
+  useEffect(() => {
+    function importChromeResults(event) {
+      const data = event.data;
+      if (event.source !== window || event.origin !== window.location.origin || data?.type !== 'email-finder.chrome-capture' ||
+          typeof data.query !== 'string' || data.query.length > 500 || typeof data.text !== 'string' || !data.text.trim() ||
+          !Number.isInteger(data.pages) || data.pages < 1 || data.pages > maxCapturePages) return;
+      const targeted = Number.isInteger(data.targetEmails) && data.targetEmails >= 1 && data.targetEmails <= maxEmailTarget &&
+        Number.isInteger(data.queries) && data.queries >= 1 && data.queries <= maxCaptureQueries;
+      if (data.pages > (targeted ? data.queries * maxPagesPerQuery : maxPagesPerQuery)) return;
+      setMode('google');
+      setForm(current => ({ ...current, googleQuery: data.query, googleSearchSource: 'links',
+        googleResultText: data.text.slice(0, targeted ? maxCaptureText : researchPasteLimit) }));
+      setChromeCapture({ pages: data.pages, targetEmails: targeted ? data.targetEmails : 0,
+        queries: targeted ? data.queries : 1, gmailOnly: targeted && data.gmailOnly === true });
+      setError('');
+      setJob(current => current && terminalStatuses.includes(current.status) ? null : current);
+    }
+    window.addEventListener('message', importChromeResults);
+    return () => window.removeEventListener('message', importChromeResults);
+  }, []);
 
   useEffect(() => {
     if (!active) return undefined;
@@ -116,7 +147,7 @@ export default function Finder() {
   };
   const submit = async event => {
     event.preventDefault();
-    if (submitting || active || invalidCategoryTarget || invalidWebsites) return;
+    if (submitting || active || invalidCategoryTarget || invalidWebsites || (googleMode && googleQuery.length < 2)) return;
     setError('');
     setSubmitting(true);
     try {
@@ -125,7 +156,8 @@ export default function Finder() {
       let payload = { mode, category, country, state, city, emailType, targetEmails: categoryTarget,
         targetBasis: 'published', webResearch: true, scanAll: form.scanAll, expandLocations: form.expandLocations };
       if (scansWebsites) {
-        const query = websiteUrls.length === 1 ? `Website scan: ${websiteUrls[0]}`.slice(0, 500) : `Website scan (${websiteUrls.length} URLs)`;
+        const query = googleLinksMode ? googleQuery : websiteUrls.length === 1 ?
+          `Website scan: ${websiteUrls[0]}`.slice(0, 500) : `Website scan (${websiteUrls.length} URLs)`;
         payload = { mode: 'websites', query, websiteUrls, emailType, targetEmails };
       } else if (googleMode) {
         payload = { mode, query: googleQuery, emailType, targetEmails };
@@ -151,7 +183,7 @@ export default function Finder() {
     api.getUri({ url: '/emails/export', params: { format: 'csv', searchJobId: job._id } }) : '';
 
   return (
-    <Stack spacing={3}>
+    <Stack spacing={3} data-chrome-capture="ready">
       <Box className="page-heading">
         <Box><Typography variant="h4">Email Finder</Typography><Typography color="text.secondary" sx={{ mt: 0.6 }}>Find publicly listed business emails on company websites.</Typography></Box>
       </Box>
@@ -176,9 +208,44 @@ export default function Finder() {
                   placeholder="https://company.com/contact" value={form.websiteUrls} onChange={change('websiteUrls')}
                   error={websiteUrls.length > maxWebsiteUrls} helperText={websiteUrls.length > maxWebsiteUrls ? `Enter up to ${maxWebsiteUrls} website URLs.` :
                     `Enter up to ${maxWebsiteUrls} public company website URLs, one per line. Emails and their source pages appear in Search History.`} />
-              : googleMode ? <TextField required label="Google search query" placeholder="e.g. Logistics companies in Moscow"
-                  helperText="The app follows the available Google results pages and saves public emails from company websites."
-                  value={form.googleQuery} onChange={change('googleQuery')} inputProps={{ minLength: 2, maxLength: 500 }} />
+              : googleMode ? <>
+                <TextField required label="Google search query" placeholder={'care in [Belleville] "gmail.com" -org -edu -gov'}
+                  value={form.googleQuery} onChange={change('googleQuery')}
+                  inputProps={{ minLength: 2, maxLength: 500, 'data-chrome-capture-query': googleLinksMode ? '' : undefined }} />
+                <ToggleButtonGroup exclusive fullWidth size="small" color="primary" aria-label="Google results source"
+                  value={form.googleSearchSource} onChange={(_, value) => {
+                    if (!value) return;
+                    setForm(current => ({ ...current, googleSearchSource: value }));
+                    setError('');
+                  }}>
+                  <ToggleButton type="button" value="links">Chrome / Paste results</ToggleButton>
+                  <ToggleButton type="button" value="automatic">Automatic Google search</ToggleButton>
+                </ToggleButtonGroup>
+                {googleLinksMode ? <>
+                  <Box><Button variant="outlined" href={googleResearchUrl(googleQuery)} target="_blank" rel="noopener noreferrer"
+                    disabled={googleQuery.length < 2} endIcon={<OpenInNewRoundedIcon />}>Open Google</Button></Box>
+                  <Typography variant="body2" color="text.secondary">
+                    Open the Chrome helper and choose Start automatic capture. Set an email target to try query variations automatically.
+                  </Typography>
+                  <ResearchPasteField label="Google result text or links" value={form.googleResultText}
+                    maxLength={Math.max(researchPasteLimit, form.googleResultText.length)}
+                    onChange={value => {
+                      setChromeCapture(null);
+                      setForm(current => ({ ...current, googleResultText: value }));
+                    }}
+                    error={googleResultUrls.length > maxWebsiteUrls}
+                    helperText={googleResultUrls.length > maxWebsiteUrls ? `Keep up to ${maxWebsiteUrls} links to scan websites. Email extraction is available for the full paste.` :
+                      'Copy results from Google and paste them here. Append each page to extract emails from all the text.'} />
+                  {form.googleResultText.trim() && <Typography variant="body2" color="text.secondary" role="status">
+                    {chromeCapture && `${chromeCapture.pages} Google ${chromeCapture.pages === 1 ? 'page' : 'pages'} imported from Chrome · `}
+                    {chromeCapture?.targetEmails > 0 && `${chromeCapture.queries} ${chromeCapture.queries === 1 ? 'query' : 'queries'} tried · `}
+                    {googleResultUrls.length} website links · {googleFindings.emails.length}
+                    {chromeCapture?.targetEmails > 0 ? ` / ${chromeCapture.targetEmails} unique ${gmailCapture ? 'Gmail addresses' : 'emails'} found` :
+                      ' emails found in pasted text'}
+                  </Typography>}
+                  {googleFindings.emails.length > 0 && <ResearchEmailList emails={googleFindings.emails} label="Emails found in pasted Google results" />}
+                </> : <GoogleResultReader query={googleQuery} />}
+              </>
               : formulaMode ? <FormulaControls form={form} change={change} setForm={setForm} payload={formulaPayload} /> :
                 <TextField required label="Business category" placeholder="e.g. Software development" value={form.category}
                   onChange={change('category')} inputProps={{ maxLength: 100 }}
@@ -221,7 +288,8 @@ export default function Finder() {
               <Button type="submit" variant="contained" size="large" startIcon={submitting ? <CircularProgress size={18} color="inherit" /> : <SearchRoundedIcon />}
                 disabled={submitting || active || invalidCategoryTarget || invalidWebsites ||
                   (formulaMode && templateFields(form.formula).length > 0) || (googleMode && googleQuery.length < 2)}>
-                {submitting ? 'Starting search…' : categoryMode ? 'Start bot' : scansWebsites ? 'Find emails on websites' : 'Start email search'}
+                {submitting ? 'Starting search…' : categoryMode ? 'Start bot' : googleLinksMode ? 'Scan Google result websites' :
+                  scansWebsites ? 'Find emails on websites' : googleMode ? 'Scan websites from Google results' : 'Start email search'}
               </Button>
               <Typography variant="caption" color="text.secondary">{categoryMode ?
                 'The bot searches the web with multiple queries and scans company sites. The target counts unique published emails.' :

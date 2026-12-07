@@ -173,8 +173,9 @@ test('the Google tab plans an automatic Google query and checks credentials befo
   assert.equal(response.status, 200);
   assert.equal(data.provider, 'google');
   assert.equal(data.queries[0].providerQuery, query);
-  const original = config.googleSearchApiKey;
+  const original = { googleSearchApiKey: config.googleSearchApiKey, serpApiKey: config.serpApiKey };
   config.googleSearchApiKey = '';
+  config.serpApiKey = '';
   try {
     const start = await request(`${baseUrl}/search/start`, payload);
     assert.equal(start.status, 502);
@@ -182,7 +183,7 @@ test('the Google tab plans an automatic Google query and checks credentials befo
     assert.equal(error.code, 'PROVIDER_AUTH');
     assert.match(error.message, /GOOGLE_SEARCH_API_KEY/);
   } finally {
-    config.googleSearchApiKey = original;
+    Object.assign(config, original);
   }
 });
 

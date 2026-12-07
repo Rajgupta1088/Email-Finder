@@ -1,5 +1,5 @@
-const emailPattern = /[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}/gi;
-const absoluteUrlPattern = /https?:\/\/[^\s<>"'`“”]+/gi;
+import { extractResearchEmails } from '../../chrome-extension/research-text.js';
+
 const websitePattern = /https?:\/\/[^\s<>"'`“”]+|(?<![\w@.:/+-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?=[:/?#\s.,;!)\]>"'“”]|$)(?:[/?#][^\s<>"'`“”]*)?/gi;
 const googleHost = /^(?:(?:www|maps)\.)?google\.[a-z.]+$|^(?:g\.co|(?:maps\.app\.)?goo\.gl)$/i;
 const domainPattern = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{1,62}$/i;
@@ -52,20 +52,13 @@ function websiteFromText(value, allowGoogleRedirect = true) {
   return url.href;
 }
 
-export function extractResearchText(text) {
-  const emails = new Set();
+export function extractResearchText(text, gmailOnly = false) {
   const websites = new Set();
-  for (const [email] of text.replace(absoluteUrlPattern, ' ').matchAll(emailPattern)) {
-    const [local] = email.split('@');
-    if (email.length <= 254 && local.length <= 64 && !email.includes('..') && !local.startsWith('.') && !local.endsWith('.')) {
-      emails.add(email.toLowerCase());
-    }
-  }
   for (const [input] of text.matchAll(websitePattern)) {
     const website = websiteFromText(input);
     if (website) websites.add(website);
   }
-  return { emails: [...emails], websites: [...websites] };
+  return { emails: extractResearchEmails(text, gmailOnly), websites: [...websites] };
 }
 
 export function researchEmailCsv(emails) {

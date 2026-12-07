@@ -1,0 +1,19 @@
+$kind: http-request
+name: Google result text validates the page limit
+order: 8100
+url: '{{base_url}}/search/google-results'
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {"query":"care in [Belleville] \"gmail.com\" -org -edu -gov","maxPages":0}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Rejects zero pages before calling Google", function () {
+        pm.response.to.have.status(400);
+        pm.expect(pm.response.json().error.details.map(item => item.path)).to.include("maxPages");
+      });

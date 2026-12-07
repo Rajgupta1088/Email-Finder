@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import axios from 'axios';
 import { config } from '../src/config.js';
+import { readGoogleResultText } from '../src/services/googleSearch.js';
 import { processSearchJob } from '../src/services/jobService.js';
 import { parseSearchFormula } from '../src/services/searchFormula.js';
 import { searchWebsiteBatches, testSearch } from '../src/services/searchService.js';
@@ -30,16 +31,17 @@ async function provider(t, handler, kind = 'searxng') {
   t.after(() => new Promise(resolve => server.close(resolve)));
   const endpoint = `http://127.0.0.1:${server.address().port}`;
   const settings = { ...config, searchProvider: kind, searxngUrl: endpoint, braveSearchApiKey: 'fixture-key',
-    googleSearchApiKey: 'fixture-google-key', googleSearchEngineId: 'fixture-engine',
+    googleSearchApiKey: 'fixture-google-key', googleSearchEngineId: 'fixture-engine', serpApiKey: '',
     searchTimeoutMs: 10000, searchMaxRetries: 2, searchRequestIntervalMs: 0, searchMaxPagesPerQuery: 3, searchMaxRequests: 20 };
   let clock = 100_000;
   const delays = [];
-  const providerHost = { brave: 'api.search.brave.com', google: 'www.googleapis.com' }[kind];
+  const providerHost = { brave: 'api.search.brave.com', google: 'www.googleapis.com', serpapi: 'serpapi.com' }[kind];
   const runtime = { settings, schedule: new Map(), now: () => clock,
     sleep: async ms => { delays.push(ms); clock += ms; },
     ...(providerHost ? { http: { get: (url, options) => {
       assert.equal(new URL(url).hostname, providerHost);
       if (kind === 'google') assert.equal(new URL(url).pathname, '/customsearch/v1');
+      if (kind === 'serpapi') assert.equal(new URL(url).pathname, '/search.json');
       return axios.get(endpoint + '/search', options);
     } } } : {})
   };
@@ -65,6 +67,67 @@ test('Google mode follows Google cursors through the last page and saves website
   assert.equal(job.verifiedEmailsFound, 2);
   const { emails } = store.listEmails({ page: 1, limit: 10, searchJobId: job._id });
   assert.deepEqual([...new Set(emails.map(email => email.sourceUrl))].sort(), [resultA, resultB]);
+});
+
+test('Google mode uses SerpApi for organic Google pages without Custom Search credentials', async t => {
+  const fixture = await provider(t, url => {
+    const start = url.searchParams.get('start');
+    return { body: { search_metadata: { status: 'Success' },
+      organic_results: [{ link: start === '0' ? resultA : resultB }],
+      ads: [{ link: 'https://advertiser.test/' }],
+      serpapi_pagination: start === '0' ? { next: 'https://serpapi.com/search.json?start=10' } : undefined } };
+  }, 'serpapi');
+  Object.assign(fixture.runtime.settings, { serpApiKey: 'serpapi-fixture-key', googleSearchApiKey: '', googleSearchEngineId: '' });
+  const query = 'logistics companies in ghaziabad';
+  const { job, store } = await runJob(t, fixture.runtime, { mode: 'google', query });
+  assert.deepEqual(fixture.requests.map(({ url }) => url.searchParams.get('start')), ['0', '10']);
+  assert.ok(fixture.requests.every(({ url }) => url.searchParams.get('engine') === 'google' &&
+    url.searchParams.get('q') === query && url.searchParams.get('api_key') === 'serpapi-fixture-key'));
+  assert.equal(job.execution.provider, 'google');
+  assert.equal(job.execution.resultPages, 2);
+  assert.equal(job.execution.websitesProcessed, 2);
+  const { emails } = store.listEmails({ page: 1, limit: 10, searchJobId: job._id });
+  assert.deepEqual([...new Set(emails.map(email => email.sourceUrl))].sort(), [resultA, resultB]);
+});
+
+test('SerpApi distinguishes empty Google results from exhausted search quota', async t => {
+  const fixture = await provider(t, (_url, count) => count === 1 ? { body: {
+    search_metadata: { status: 'Success' }, error: "Google hasn't returned any results for this query."
+  } } : { status: 429, body: { error: 'Your account has run out of searches.' } }, 'serpapi');
+  fixture.runtime.settings.serpApiKey = 'serpapi-fixture-key';
+  const criteria = { mode: 'google', query: 'business websites' };
+  const result = await testSearch(criteria, null, fixture.runtime);
+  assert.equal(result.resultCount, 0);
+  await assert.rejects(testSearch(criteria, null, fixture.runtime), { code: 'PROVIDER_QUOTA' });
+  assert.equal(fixture.requests.length, 2);
+});
+
+test('Google result text keeps the exact query and stops at the requested page count', async t => {
+  const query = 'care in [Belleville] "gmail.com" -org -edu -gov';
+  const fixture = await provider(t, url => {
+    const start = Number(url.searchParams.get('start'));
+    return { body: { search_metadata: { status: 'Success' },
+      organic_results: [{ link: `https://care-example.test/page-${start}`, title: 'Belleville care', snippet: `Contact care-${start}@gmail.com.` }],
+      serpapi_pagination: { next: `https://serpapi.com/search.json?start=${start + 10}` } } };
+  }, 'serpapi');
+  fixture.runtime.settings.serpApiKey = 'serpapi-fixture-key';
+  const report = await readGoogleResultText(query, 2, fixture.runtime);
+  assert.equal(report.pagesRead, 2);
+  assert.deepEqual(report.results.map(result => result.snippet), ['Contact care-0@gmail.com.', 'Contact care-10@gmail.com.']);
+  assert.deepEqual(report.results.map(result => result.url), ['https://care-example.test/page-0', 'https://care-example.test/page-10']);
+  assert.deepEqual(fixture.requests.map(({ url }) => url.searchParams.get('q')), [query, query]);
+});
+
+test('Google result text preserves results when a later page cannot be fetched', async t => {
+  const fixture = await provider(t, (_url, count) => count === 1 ? { body: {
+    search_metadata: { status: 'Success' }, organic_results: [{ link: resultA, snippet: 'Contact information.' }],
+    serpapi_pagination: { next: 'https://serpapi.com/search.json?start=10' }
+  } } : { status: 429, body: { error: 'Your account has run out of searches.' } }, 'serpapi');
+  fixture.runtime.settings.serpApiKey = 'serpapi-fixture-key';
+  const report = await readGoogleResultText('care in Belleville', 3, fixture.runtime);
+  assert.equal(report.pagesRead, 1);
+  assert.equal(report.results.length, 1);
+  assert.match(report.warning, /quota is exhausted/);
 });
 
 test('Google search stops at the verified target even when Google offers a next page', async t => {

@@ -2,7 +2,7 @@
 import { config } from '../config.js';
 import { buildSearchPlan } from './searchPlan.js';
 import { directWebsiteForFormula } from './searchFormula.js';
-import { googleSearchPage, requireGoogleSearch } from './googleSearch.js';
+import { googleSearchPage, googleSearchTransportSettings, requireGoogleSearch } from './googleSearch.js';
 import { exaSearchPage } from './exaSearch.js';
 import { checkWikidata, wikidataPage } from './wikidataSearch.js';
 import { freightDirectorySupports, findFreightWebsites } from './freightDirectory.js';
@@ -32,6 +32,10 @@ function providerConfiguration(settings) {
   if (!['wikidata', 'brave', 'searxng', 'google', 'exa'].includes(settings.searchProvider)) {
     throw new SearchProviderError('PROVIDER_RESPONSE', 'Set SEARCH_PROVIDER to wikidata, brave, searxng, google or exa.');
   }
+}
+
+function transportSettings(settings) {
+  return settings.searchProvider === 'google' ? googleSearchTransportSettings(settings) : settings;
 }
 
 async function searchPage(query, index, cursor, get, settings) {
@@ -225,7 +229,7 @@ export async function testSearch(input, formula, {
       websites: [publicResult({ url: query.directUrl })], warnings };
   }
   providerConfiguration(settings);
-  const get = createSearchTransport(settings, { signal: AbortSignal.timeout(settings.searchTimeoutMs * 2), ...runtime });
+  const get = createSearchTransport(transportSettings(settings), { signal: AbortSignal.timeout(settings.searchTimeoutMs * 2), ...runtime });
   const page = query.directory ? { websites: await directoryPage(query, initialInput, { settings, signal: runtime.signal, lookupOverture, lookupFintech }) } :
     await searchPage(query.providerQuery, 0, null, get, settings);
   return { provider: settings.searchProvider, query, resultCount: page.resultCount ?? page.websites.length,
@@ -262,7 +266,7 @@ export async function* searchWebsiteBatches(input, formula, {
     return;
   }
   let providerRequests = 0;
-  const get = createSearchTransport(settings, { ...runtime, event(entry) {
+  const get = createSearchTransport(transportSettings(settings), { ...runtime, event(entry) {
     if (entry.type === 'request') providerRequests += 1;
     return event(entry);
   } });

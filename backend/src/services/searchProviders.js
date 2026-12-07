@@ -44,7 +44,8 @@ function classify(error, provider) {
     [details?.error?.errors, details?.error?.details].flatMap(value => Array.isArray(value) ? value : [])
       .map(item => String(item?.reason).replace(/[^a-z]/gi, '').toLowerCase()) : [];
   const quotaUsed = provider === 'brave' && monthlyQuotaEmpty(error.response?.headers);
-  if (status === 402 || code === 'QUOTA_LIMITED' || (status === 429 && quotaUsed) ||
+  const serpApiQuotaUsed = provider === 'SerpApi' && status === 429 && /run out of searches/i.test(details?.error);
+  if (status === 402 || code === 'QUOTA_LIMITED' || (status === 429 && quotaUsed) || serpApiQuotaUsed ||
       googleReasons.some(reason => ['dailylimitexceeded', 'dailylimitexceededunreg', 'quotaexceeded'].includes(reason))) {
     return new SearchProviderError('PROVIDER_QUOTA', `${provider} search quota is exhausted. Check the provider plan or wait for the quota to reset.`);
   }
@@ -54,7 +55,7 @@ function classify(error, provider) {
   if (provider === 'google' && status === 403 &&
       /\bproject\b.*\b(?:does not have|doesn't have|has no) (?:the )?access to (?:the )?Custom Search JSON API/i.test(String(details?.error?.message || ''))) {
     return new SearchProviderError('PROVIDER_AUTH',
-      'Google confirmed that this Cloud project has no Custom Search JSON API access. Use a key from a project with existing access.');
+      'Google confirmed that this Cloud project has no Custom Search JSON API access. Use Chrome / Paste results to collect Google pages without an API key.');
   }
   if (provider === 'google' && status === 400 && Array.isArray(details?.error?.errors) &&
       details.error.errors.some(item => item?.location === 'cx')) {
