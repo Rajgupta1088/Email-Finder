@@ -3,7 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import axios from 'axios';
-import { config } from '../src/config.js';
+import { config as environmentConfig } from '../src/config.js';
 import { readGoogleResultText } from '../src/services/googleSearch.js';
 import { processSearchJob } from '../src/services/jobService.js';
 import { parseSearchFormula } from '../src/services/searchFormula.js';
@@ -11,6 +11,7 @@ import { searchWebsiteBatches, testSearch } from '../src/services/searchService.
 import { planSearchLocations, searchLocationKey } from '../src/services/searchLocations.js';
 import { createSqliteStore } from '../src/services/sqliteStore.js';
 
+const config = { ...environmentConfig, exaApiKey: '' };
 const formulaQuery = '"logistics" "Mumbai" ("info@" OR "contact@")';
 const input = { mode: 'formula', query: formulaQuery, category: 'logistics', city: 'Mumbai', country: 'India',
   targetEmails: 50, emailType: 'all', verificationRequired: true, strategies: ['exact'] };
@@ -195,7 +196,7 @@ async function runJob(t, runtime, changes = {}) {
 test('Auto Finder runs distinct web queries through Exa and saves addresses from the company sites', async t => {
   const queries = [];
   const runtime = {
-    settings: { ...config, searchProvider: 'wikidata', exaApiKey: '', searchRequestIntervalMs: 0 },
+    settings: { ...config, searchProvider: 'wikidata', searchRequestIntervalMs: 0 },
     schedule: new Map(),
     request: async (url, options) => {
       assert.equal(new URL(url).hostname, 'mcp.exa.ai');
@@ -220,6 +221,40 @@ test('Auto Finder runs distinct web queries through Exa and saves addresses from
   assert.equal(job.execution.resultPages, 2);
   assert.equal(job.status, 'completed');
   assert.equal(store.exportEmails({ searchJobId: job._id }).length, 3);
+});
+
+test('Auto Finder uses authenticated Exa Search for website discovery when a key is configured', async t => {
+  const apiKey = 'test-exa-key';
+  const runtime = {
+    settings: { ...config, searchProvider: 'wikidata', exaApiKey: apiKey, overtureEnabled: false, searchRequestIntervalMs: 0 },
+    schedule: new Map(),
+    request: async (url, options) => {
+      assert.equal(url, 'https://api.exa.ai/search');
+      assert.equal(options.method, 'POST');
+      assert.equal(options.headers['x-api-key'], apiKey);
+      assert.equal(options.data.query, 'logistics in Ghaziabad, India, official company websites');
+      assert.match(options.data.objective, /first-party company websites/);
+      assert.equal(options.data.numResults, 15);
+      assert.equal(options.data.contents, undefined);
+      return { data: { results: [{ url: resultA }, { url: resultA }, { title: 'No URL' }] } };
+    }
+  };
+  const { job, store } = await runJob(t, runtime, { mode: 'category', city: 'Ghaziabad', webResearch: true,
+    targetBasis: 'published', targetEmails: 2, strategies: ['exact'] });
+  assert.equal(job.execution.provider, 'exa');
+  assert.equal(job.execution.searchResults, 1);
+  assert.equal(job.status, 'completed');
+  assert.equal(store.exportEmails({ searchJobId: job._id }).length, 2);
+});
+
+test('authenticated Exa Search preserves the provider Retry-After time', async () => {
+  await assert.rejects(testSearch({ ...input, mode: 'category', webResearch: true }, null, {
+    settings: { ...config, searchProvider: 'exa', exaApiKey: 'test-exa-key', searchMaxRetries: 0 },
+    schedule: new Map(), now: () => 100_000,
+    request: async () => { throw Object.assign(new Error('Fixture rate limit'), {
+      response: { status: 429, headers: { 'retry-after': '90' } }
+    }); }
+  }), { code: 'PROVIDER_RATE_LIMIT', retryAt: 190_000 });
 });
 
 test('an Exa rate limit leaves applicable place sources available in Auto Finder', async () => {

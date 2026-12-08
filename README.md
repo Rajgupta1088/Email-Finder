@@ -86,7 +86,7 @@ Backend variables (all are optional; defaults shown in `.env.example`):
 | `GOOGLE_SEARCH_API_KEY` / `GOOGLE_SEARCH_ENGINE_ID` | Backend Google Custom Search credentials for an existing eligible project and its search engine |
 | `GOOGLE_PLACES_API_KEY` | Key with Places API (New) enabled and Google Cloud billing. Falls back to `GOOGLE_SEARCH_API_KEY` when omitted. |
 | `BRAVE_SEARCH_API_KEY` | Backend-only subscription key for Brave Web Search |
-| `EXA_API_KEY` | Optional backend key for [Exa MCP](https://exa.ai/docs/get-started/exa-mcp). Without it, searches use Exa's rate-limited keyless access. |
+| `EXA_API_KEY` | Optional backend key for the [Exa Search API](https://exa.ai/docs/reference/search). With an empty value, searches use the rate-limited Exa MCP service. |
 | `SEARXNG_API_TOKEN` | Optional bearer token if required by the configured SearXNG service |
 | `SEARCH_TIMEOUT_MS` | Time limit per search-provider request |
 | `DOCKER_CLIENT_ORIGIN` | CORS origin allowlist for the Compose frontend (default `http://localhost:3000`) |

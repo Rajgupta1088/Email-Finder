@@ -1,6 +1,8 @@
+import Exa from 'exa-js';
 import { SearchProviderError } from './searchProviders.js';
 
-const endpoint = 'https://mcp.exa.ai/mcp?tools=web_search_exa';
+const mcpEndpoint = 'https://mcp.exa.ai/mcp?tools=web_search_exa';
+const apiBase = 'https://api.exa.ai';
 const toolName = 'web_search_exa';
 const resultLimit = 15;
 const objective = 'Find distinct first-party company websites in the requested industry and location. Prefer homepages, company profiles on their own domains, and local office or contact pages. Exclude generic directories, social media, news, classifieds, and results outside the requested location.';
@@ -35,17 +37,40 @@ function decodeSearch(response) {
   return [...new Set(urls)].slice(0, resultLimit).map(url => ({ url }));
 }
 
-export async function exaSearchPage(query, get, settings) {
-  const websites = await get(endpoint, {
+async function authenticatedSearch(query, get, apiKey) {
+  const client = new Exa(apiKey, {
+    baseURL: apiBase,
+    warnings: 'silent',
+    // Use the same request budget, cancellation and Retry-After handling as the other providers.
+    fetch: async (url, options) => Response.json(await get(url, {
+      method: options.method,
+      headers: Object.fromEntries(new Headers(options.headers)),
+      data: JSON.parse(options.body)
+    }))
+  });
+  // The crawler reads contact pages separately. Exa only needs to supply candidate URLs.
+  const data = await client.search(query, { objective, numResults: resultLimit, contents: false });
+  if (!Array.isArray(data?.results)) {
+    throw new SearchProviderError('PROVIDER_RESPONSE', 'Exa returned an unexpected Search API response.');
+  }
+  const urls = data.results.map(result => result?.url).filter(url => typeof url === 'string' && /^https?:\/\//i.test(url));
+  return [...new Set(urls)].slice(0, resultLimit).map(url => ({ url }));
+}
+
+function keylessSearch(query, get) {
+  return get(mcpEndpoint, {
     method: 'POST',
     headers: {
       Accept: 'application/json, text/event-stream',
-      'Content-Type': 'application/json',
-      ...(settings.exaApiKey ? { 'x-api-key': settings.exaApiKey } : {})
+      'Content-Type': 'application/json'
     },
     data: { jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
       name: toolName, arguments: { query, objective, numResults: resultLimit }
     } }
   }, decodeSearch);
+}
+
+export async function exaSearchPage(query, get, settings) {
+  const websites = settings.exaApiKey ? await authenticatedSearch(query, get, settings.exaApiKey) : await keylessSearch(query, get);
   return { websites, next: null, resultCount: websites.length };
 }
