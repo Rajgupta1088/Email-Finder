@@ -23,6 +23,10 @@ export function createSqliteStore(DatabaseSync, file) {
       job_id TEXT NOT NULL REFERENCES jobs(id), url TEXT NOT NULL, location TEXT,
       PRIMARY KEY (email_id, job_id, url)
     );
+    CREATE TABLE IF NOT EXISTS bulk_search_checkpoints (
+      job_id TEXT NOT NULL REFERENCES jobs(id), key TEXT NOT NULL, query_progress TEXT,
+      PRIMARY KEY (job_id, key)
+    );
     CREATE INDEX IF NOT EXISTS jobs_created_at ON jobs(created_at);
     CREATE INDEX IF NOT EXISTS emails_discovered_at ON emails(discovered_at);
     CREATE INDEX IF NOT EXISTS sources_job_id ON sources(job_id, email_id);
@@ -52,6 +56,10 @@ export function createSqliteStore(DatabaseSync, file) {
   if (!hasSourceLocation()) transaction(() => {
     if (!hasSourceLocation()) db.exec('ALTER TABLE sources ADD COLUMN location TEXT');
   });
+  const hasQueryProgress = () => db.prepare('PRAGMA table_info(bulk_search_checkpoints)').all().some(column => column.name === 'query_progress');
+  if (!hasQueryProgress()) transaction(() => {
+    if (!hasQueryProgress()) db.exec('ALTER TABLE bulk_search_checkpoints ADD COLUMN query_progress TEXT');
+  });
 
   const savedCategory = "trim(coalesce(json_extract(emails.document, '$.category'), ''))";
   const jobCategory = "trim(coalesce(json_extract(jobs.document, '$.category'), ''))";
@@ -73,6 +81,19 @@ export function createSqliteStore(DatabaseSync, file) {
     ];
   }
 
+  function linkEmail(id, jobId, email) {
+    const location = searchLocationOf(email);
+    db.prepare('INSERT INTO sources(email_id, job_id, url, location) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING')
+      .run(id, jobId, email.sourceUrl, location ? JSON.stringify(location) : null);
+  }
+
+  function insertEmail(email) {
+    const record = { ...email, _id: newId(), discoveredAt: now() };
+    const { changes } = db.prepare('INSERT INTO emails VALUES (?, ?, ?, ?, ?) ON CONFLICT(address) DO NOTHING')
+      .run(record._id, record.normalizedEmail, record.emailType, record.discoveredAt, JSON.stringify(record));
+    return changes ? record._id : null;
+  }
+
   return {
     close: () => db.close(),
     createJob(input) {
@@ -88,15 +109,26 @@ export function createSqliteStore(DatabaseSync, file) {
     getJob: id => describeSearchJob(getJob(id)),
     pendingJobIds() {
       const statuses = activeJobStatuses.map(() => '?').join(', ');
-      return db.prepare(`SELECT id FROM jobs WHERE ${visibleJobs} AND json_extract(document, '$.status') IN (${statuses}) ORDER BY created_at`)
+      return db.prepare(`SELECT id FROM jobs WHERE ${visibleJobs} AND (json_extract(document, '$.status') IN (${statuses})
+        OR json_extract(document, '$.resumeRequestedAt') IS NOT NULL) ORDER BY created_at`)
         .all(...activeJobStatuses).map(({ id }) => id);
     },
-    requeuePartialJob(id) {
+    requeuePartialJob(id, bulk) {
       return transaction(() => {
         const job = getJob(id);
         if (job?.status !== 'partial') return false;
-        saveJob({ ...job, status: 'queued', completedAt: null, error: null, errorCode: null,
+        saveJob({ ...job, status: 'queued', completedAt: null, error: null, errorCode: null, ...(bulk && { bulk }),
           progress: { ...job.progress, phase: 'Queued to continue' } });
+        return true;
+      });
+    },
+    requestBulkResume(observed, phase) {
+      return transaction(() => {
+        const job = getJob(observed._id);
+        if (!job || job.status !== observed.status || job.updatedAt !== observed.updatedAt || job.resumeRequestedAt) return false;
+        saveJob({ ...job, status: 'queued', completedAt: null, error: null, errorCode: null, resumeRequestedAt: now(),
+          bulk: { ...job.bulk, running: 0, incomplete: 0, queued: job.bulk.planned - job.bulk.completed },
+          progress: { ...job.progress, phase } });
         return true;
       });
     },
@@ -146,15 +178,36 @@ export function createSqliteStore(DatabaseSync, file) {
     },
     saveEmail(email, searchJobId) {
       transaction(() => {
-        const timestamp = now();
-        const record = { ...email, _id: newId(), discoveredAt: timestamp };
-        db.prepare('INSERT INTO emails VALUES (?, ?, ?, ?, ?) ON CONFLICT(address) DO NOTHING')
-          .run(record._id, record.normalizedEmail, record.emailType, timestamp, JSON.stringify(record));
-        const { id } = db.prepare('SELECT id FROM emails WHERE address = ?').get(record.normalizedEmail);
-        const location = searchLocationOf(email);
-        db.prepare('INSERT INTO sources(email_id, job_id, url, location) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING')
-          .run(id, searchJobId, email.sourceUrl, location ? JSON.stringify(location) : null);
+        const id = insertEmail(email) || db.prepare('SELECT id FROM emails WHERE address = ?').get(email.normalizedEmail).id;
+        linkEmail(id, searchJobId, email);
       });
+    },
+    getBulkContacts(searchJobId) {
+      return db.prepare(`SELECT DISTINCT emails.document FROM sources JOIN emails ON emails.id = sources.email_id
+        WHERE sources.job_id = ? AND json_extract(emails.document, '$.bulkJobId') = ?`)
+        .all(searchJobId, searchJobId).map(readDocument);
+    },
+    saveBulkEmail(email, searchJobId, bulkBatch) {
+      return transaction(() => {
+        const id = insertEmail({ ...email, bulkJobId: searchJobId, bulkBatch });
+        if (id) linkEmail(id, searchJobId, email);
+        return Boolean(id);
+      });
+    },
+    getBulkCheckpoints(searchJobId) {
+      return db.prepare('SELECT key FROM bulk_search_checkpoints WHERE job_id = ? AND query_progress IS NULL')
+        .all(searchJobId).map(row => row.key);
+    },
+    saveBulkCheckpoint(searchJobId, key) {
+      db.prepare('INSERT INTO bulk_search_checkpoints(job_id, key) VALUES (?, ?) ON CONFLICT DO NOTHING').run(searchJobId, key);
+    },
+    getBulkQueryProgress(searchJobId) {
+      return db.prepare('SELECT key, query_progress FROM bulk_search_checkpoints WHERE job_id = ? AND query_progress IS NOT NULL')
+        .all(searchJobId).map(row => ({ key: row.key, queryProgress: JSON.parse(row.query_progress) }));
+    },
+    saveBulkQueryProgress(searchJobId, key, queryProgress) {
+      db.prepare(`INSERT INTO bulk_search_checkpoints(job_id, key, query_progress) VALUES (?, ?, ?)
+        ON CONFLICT (job_id, key) DO UPDATE SET query_progress = excluded.query_progress`).run(searchJobId, key, JSON.stringify(queryProgress));
     },
     listEmailCategories() {
       const rows = db.prepare(`SELECT ${savedCategory} AS category FROM emails UNION
@@ -172,7 +225,7 @@ export function createSqliteStore(DatabaseSync, file) {
         json_extract(jobs.document, '$.city') AS city, json_extract(jobs.document, '$.state') AS state,
         json_extract(jobs.document, '$.country') AS country
         FROM sources LEFT JOIN jobs ON jobs.id = sources.job_id WHERE sources.email_id = ? ORDER BY sources.rowid`);
-      const emails = rows.map(({ _id, email, normalizedEmail, emailType, sourceUrl, discoveredAt, verification, ...context }) => {
+      const emails = rows.map(({ _id, email, normalizedEmail, emailType, sourceUrl, discoveredAt, verification, bulkJobId, bulkBatch, ...context }) => {
         const memberships = sources.all(_id);
         const source = jobId ? memberships.find(entry => entry.job_id === jobId) :
           categoryKey ? memberships.find(entry => emailCategoryKey(entry.category) === categoryKey) : null;

@@ -27,6 +27,7 @@ const emailSchema = new mongoose.Schema({
   city: { type: String, default: '' },
   searchJobId: { type: mongoose.Schema.Types.ObjectId, ref: 'SearchJob', required: true },
   sourceReferences: { type: [sourceReferenceSchema], default: [] },
+  bulkBatch: Number,
   verification: verificationSchema,
   searchJobIds: [{ type: mongoose.Schema.Types.ObjectId, ref: 'SearchJob' }],
   discoveredAt: { type: Date, default: Date.now }
@@ -34,6 +35,7 @@ const emailSchema = new mongoose.Schema({
 
 emailSchema.index({ normalizedEmail: 1 }, { unique: true });
 emailSchema.index({ searchJobIds: 1, discoveredAt: -1 });
+emailSchema.index({ searchJobId: 1, bulkBatch: 1 }, { partialFilterExpression: { bulkBatch: { $exists: true } } });
 emailSchema.index({ discoveredAt: -1 });
 
 export const Email = mongoose.model('Email', emailSchema);

@@ -1,7 +1,8 @@
 import { Router } from 'express';
 import { isIP } from 'node:net';
 import { z } from 'zod';
-import { queueSearchJob, isSearchJobActive, isValidObjectId } from '../services/jobService.js';
+import { queueSearchJob, resumeBulkSearch, isSearchJobActive, isValidObjectId } from '../services/jobService.js';
+import { canResumeSearch } from '../services/jobStatus.js';
 import { getStore } from '../services/store.js';
 import { verificationStates } from '../services/emailVerification.js';
 import { isEmailDomain, normalizeDomain, parseSearchFormula } from '../services/searchFormula.js';
@@ -10,11 +11,12 @@ import { SearchProviderError } from '../services/searchProviders.js';
 import { maxGoogleResultPages, readGoogleResultText } from '../services/googleSearch.js';
 import { strategyLabels } from '../services/searchPlan.js';
 import { searchLocationOptions } from '../services/searchLocations.js';
+import { bulkSearchLimit, bulkSearchPlan, standardSearchLimit } from '../services/bulkSearchPlan.js';
 
 const router = Router();
 const validEmailType = value => !value || ['gmail', 'business'].includes(String(value));
 const targetEmails = z.coerce.number().int().refine(value => [50, 100, 250, 500, 1000].includes(value), 'Choose a supported target count');
-const categoryTarget = z.coerce.number().int().min(1).max(1000);
+const categoryTarget = z.coerce.number().int().min(1).max(bulkSearchLimit);
 const discoveryOptions = {
   strategies: z.array(z.enum(Object.keys(strategyLabels))).max(Object.keys(strategyLabels).length).optional(),
   emailDomains: z.array(z.string().trim().transform(normalizeDomain).refine(isEmailDomain, 'Enter an email domain such as gmail.com')).max(10).optional()
@@ -32,6 +34,8 @@ const categorySchema = z.object({
   expandLocations: z.boolean().optional(),
   emailType: z.enum(['all', 'gmail', 'business']).default('business'),
   ...discoveryOptions
+}).refine(input => input.targetEmails <= standardSearchLimit || input.targetBasis !== 'verified', {
+  path: ['targetBasis'], message: 'Targets over 1,000 count new published emails. Verification is tracked separately.'
 });
 const formulaSchema = z.object({
   mode: z.literal('formula'),
@@ -93,9 +97,11 @@ function parseCriteria(body, defaultTarget) {
   const city = formula?.city || input.city;
   const category = formula?.category || input.category;
   const query = formula?.query || [category, city, input.state, country].filter(Boolean).join(', ');
+  const bulk = mode === 'category' && targetEmails > standardSearchLimit ? bulkSearchPlan(targetEmails) : undefined;
   return { formula, criteria: { mode, country, state: input.state, targetEmails, strategies, emailDomains, city, category, query,
-    emailType: formula ? 'all' : input.emailType, targetBasis: input.targetBasis, webResearch: input.webResearch,
-    scanAll: input.scanAll, expandLocations: input.expandLocations } };
+    emailType: formula ? 'all' : input.emailType, targetBasis: bulk ? 'published' : input.targetBasis,
+    webResearch: input.webResearch ?? (bulk ? true : undefined), scanAll: input.scanAll, expandLocations: input.expandLocations ?? (bulk ? true : undefined),
+    ...(bulk && { bulk }) } };
 }
 
 router.get('/locations', (req, res, next) => {
@@ -111,7 +117,7 @@ router.post('/preview', (req, res, next) => {
   try {
     const { criteria, formula } = parseCriteria(req.body, { targetEmails: 100 });
     const plan = previewSearch(criteria, formula);
-    res.json({ success: true, data: { ...plan, strategies: strategyLabels } });
+    res.json({ success: true, data: { ...plan, strategies: strategyLabels, ...(criteria.bulk && { bulk: criteria.bulk }) } });
   } catch (error) {
     next(error);
   }
@@ -189,9 +195,18 @@ router.post('/:id/continue', async (req, res, next) => {
     const store = getStore();
     const job = await store.getJob(id);
     if (!job) return res.status(404).json({ success: false, error: { message: 'Search job not found' } });
-    if (job.status !== 'partial' || job.mode !== 'category' || !job.expandLocations || isSearchJobActive(id)) {
-      return res.status(409).json({ success: false, error: { message: 'Only a partial Auto Finder search with location expansion can continue.' } });
+    if (!canResumeSearch(job)) {
+      return res.status(409).json({ success: false, error: { message: 'This search is not available to resume.' } });
     }
+    if (job.bulk) {
+      const phase = job.execution.providerRetryAt > Date.now() ? 'Resume requested. Waiting for provider cooldown' : 'Resume queued';
+      if (!await store.requestBulkResume(job, phase)) {
+        return res.status(409).json({ success: false, error: { message: 'The search status changed. Refresh to see its current progress.' } });
+      }
+      resumeBulkSearch(job);
+      return res.status(202).json({ success: true, data: { job: await store.getJob(id) } });
+    }
+    if (isSearchJobActive(id)) return res.status(409).json({ success: false, error: { message: 'This search is already running.' } });
     const plan = previewSearch(job, null, job.execution?.locationsSearched);
     if (!plan.queries.length) return res.status(409).json({ success: false, error: { message: 'No unsearched locations are available.' } });
     requireSearchConfiguration(plan);

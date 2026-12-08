@@ -1,8 +1,9 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { app } from '../src/app.js';
-import { databaseType } from '../src/services/store.js';
+import { connectDatabase, databaseType, disconnectDatabase, getStore } from '../src/services/store.js';
 import { config } from '../src/config.js';
+import { bulkSearchPlan } from '../src/services/bulkSearchPlan.js';
 
 import { testAdmin } from '../authTestSupport.js';
 
@@ -19,6 +20,35 @@ before(async () => {
 
 after(async () => {
   await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+});
+
+test('resuming a queued bulk search keeps the same job and respects the provider cooldown', async () => {
+  const oldUri = config.mongoUri;
+  config.mongoUri = '';
+  try {
+    await connectDatabase();
+    const store = getStore();
+    const job = store.createJob({ mode: 'category', category: 'Furniture', query: 'Furniture, India', country: 'India',
+      city: '', targetEmails: 20000, targetBasis: 'published', bulk: bulkSearchPlan(20000) });
+    const cutoff = Date.now() + 600_000;
+    store.updateJob(job._id, { status: 'queued', phase: 'Cooling down', uniqueEmailsFound: 66,
+      execution: { moreLocations: true, providerRetryAt: cutoff } });
+    const path = `${baseUrl}/search/${job._id}`;
+    const read = await request(path);
+    assert.equal((await read.json()).data.job.canResume, true);
+    const response = await request(`${path}/continue`, { method: 'POST' });
+    assert.equal(response.status, 202);
+    const resumed = (await response.json()).data.job;
+    assert.equal(resumed._id, job._id);
+    assert.equal(resumed.status, 'queued');
+    assert.equal(resumed.uniqueEmailsFound, 66);
+    assert.equal(resumed.execution.providerRetryAt, cutoff);
+    assert.equal(resumed.canResume, false);
+    assert.equal((await request(`${path}/continue`, { method: 'POST' })).status, 409);
+  } finally {
+    await disconnectDatabase();
+    config.mongoUri = oldUri;
+  }
 });
 
 test('only Super Admin can create a user and sign-out revokes access', async () => {
@@ -83,6 +113,24 @@ test('bulk account deletion protects Super Admin and revokes deleted users’ ac
   assert.deepEqual((await (await request(usersUrl, remove(ids))).json()).data, { deleted: 0 });
 });
 
+test('Auto Finder previews 200 bulk batches and validates the new category target limits', async () => {
+  const payload = { category: 'Logistics', country: 'India', targetEmails: 20000 };
+  const preview = body => request(`${baseUrl}/search/preview`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
+  });
+  const response = await preview(payload);
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).data.bulk, {
+    batchSize: 100, planned: 200, completed: 0, running: 0, queued: 200, incomplete: 0
+  });
+  assert.equal((await preview({ ...payload, targetEmails: 20001 })).status, 400);
+  assert.equal((await preview({ ...payload, targetBasis: 'verified' })).status, 400);
+  assert.equal((await preview({ mode: 'google', query: 'Logistics', targetEmails: 20000 })).status, 400);
+  const standard = await preview({ ...payload, targetEmails: 1000 });
+  assert.equal(standard.status, 200);
+  assert.equal((await standard.json()).data.bulk, undefined);
+});
+
 test('API returns a structured 404 for unknown routes', async () => {
   const response = await request(`${baseUrl}/not-a-route`);
   assert.equal(response.status, 404);
@@ -93,7 +141,7 @@ test('search start validates input before creating a persisted job', async () =>
   const response = await request(`${baseUrl}/search/start`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ category: '', country: 'USA', targetEmails: 1001 })
+    body: JSON.stringify({ category: '', country: 'USA', targetEmails: 20001 })
   });
   const body = await response.json();
   assert.equal(response.status, 400);

@@ -17,6 +17,7 @@ import { templateFields } from '../components/formulaTemplates.js';
 import { extractResearchText, googleResearchUrl, researchPasteLimit } from '../research.js';
 
 const targets = [50, 100, 250, 500, 1000];
+const maxCategoryTarget = 20000;
 const maxWebsiteUrls = 50;
 const terminalStatuses = ['completed', 'partial', 'failed'];
 const countries = [
@@ -56,7 +57,7 @@ export default function Finder() {
     [...new Set(form.websiteUrls.split(/\r?\n/).map(url => url.trim()).filter(Boolean))];
   const invalidWebsites = scansWebsites && (!websiteUrls.length || websiteUrls.length > maxWebsiteUrls);
   const categoryTarget = Number(form.categoryTarget);
-  const invalidCategoryTarget = categoryMode && (!Number.isInteger(categoryTarget) || categoryTarget < 1 || categoryTarget > 1000);
+  const invalidCategoryTarget = categoryMode && (!Number.isInteger(categoryTarget) || categoryTarget < 1 || categoryTarget > maxCategoryTarget);
   const emailTypeKey = googleMode ? 'googleEmailType' : scansWebsites ? 'websiteEmailType' : 'emailType';
   const countryKey = formulaMode ? 'formulaCountry' : 'country';
   const formulaPayload = useMemo(() => ({
@@ -173,6 +174,7 @@ export default function Finder() {
     }
   };
   const botJob = job?.targetBasis === 'published';
+  const bulk = job?.bulk;
   const verifiedTarget = job?.verificationRequired && !botJob;
   const targetCount = (verifiedTarget ? job?.verifiedEmailsFound : job?.uniqueEmailsFound) || 0;
   const progress = job ? Math.min(100, targetCount / job.targetEmails * 100) : 0;
@@ -181,6 +183,18 @@ export default function Finder() {
   const hasResults = job && ['completed', 'partial'].includes(job.status);
   const csvUrl = botJob && hasResults && job.uniqueEmailsFound > 0 ?
     api.getUri({ url: '/emails/export', params: { format: 'csv', searchJobId: job._id } }) : '';
+  const continueBulkSearch = async () => {
+    setSubmitting(true);
+    setError('');
+    try {
+      const { data } = await api.post(`/search/${job._id}/continue`);
+      setJob(data.data.job);
+    } catch (err) {
+      setError(searchError(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
 
   return (
     <Stack spacing={3} data-chrome-capture="ready">
@@ -273,8 +287,9 @@ export default function Finder() {
               <Box className={formulaMode ? undefined : 'form-row'}>
                 {categoryMode ? <TextField fullWidth required type="number" label="Target emails" value={form.categoryTarget}
                   onChange={change('categoryTarget')} error={Boolean(form.categoryTarget) && invalidCategoryTarget}
-                  helperText={invalidCategoryTarget ? 'Enter a whole number from 1 to 1,000.' : undefined}
-                  inputProps={{ min: 1, max: 1000, step: 1 }} />
+                  helperText={invalidCategoryTarget ? 'Enter a whole number from 1 to 20,000.' :
+                    categoryTarget > 1000 ? `${Math.ceil(categoryTarget / 100)} batches of up to 100 new emails` : undefined}
+                  inputProps={{ min: 1, max: maxCategoryTarget, step: 1 }} />
                   : <FormControl fullWidth><InputLabel>Target emails</InputLabel><Select label="Target emails" value={form.targetEmails} onChange={change('targetEmails')}>{targets.map(target => <MenuItem key={target} value={target}>{target} emails</MenuItem>)}</Select></FormControl>}
                 {!formulaMode && <FormControl fullWidth><InputLabel>Email domain</InputLabel><Select label="Email domain" value={form[emailTypeKey]}
                   onChange={change(emailTypeKey)}><MenuItem value="business">Business domains</MenuItem><MenuItem value="all">All domains</MenuItem><MenuItem value="gmail">Gmail only</MenuItem></Select></FormControl>}
@@ -316,9 +331,10 @@ export default function Finder() {
               </>}
               <Box><strong>{job.execution?.uniqueWebsites ?? (job.totalWebsitesFound || 0)}</strong><span>Unique websites found</span></Box>
               <Box><strong>{job.execution?.websitesProcessed ?? (job.progress?.websitesCrawled || 0)}</strong><span>Websites processed</span></Box>
-              {job.execution?.locationsSearched?.length > 0 && <Box><strong>{job.execution.locationsSearched.length}</strong><span>Locations searched</span></Box>}
+              {bulk ? <Box><strong>{job.execution?.locationsCompleted ?? 0}</strong><span>Locations searched</span></Box> :
+                job.execution?.locationsSearched?.length > 0 && <Box><strong>{job.execution.locationsSearched.length}</strong><span>Locations searched</span></Box>}
               <Box><strong>{job.execution?.emailsExtracted ?? (job.progress?.emailsExtracted || 0)}</strong><span>Emails extracted</span></Box>
-              <Box><strong>{targetCount} / {job.targetEmails}</strong><span>{verifiedTarget ? 'Verified emails' : 'Unique emails saved'}</span></Box>
+              <Box><strong>{targetCount.toLocaleString()} / {job.targetEmails.toLocaleString()}</strong><span>{verifiedTarget ? 'Verified emails' : bulk ? 'New emails saved' : 'Unique emails saved'}</span></Box>
               {verifiedTarget && <Box><strong>{job.uniqueEmailsFound || 0}</strong><span>Unique business emails</span></Box>}
               {botJob && job.verificationRequired && <Box><strong>{job.verifiedEmailsFound || 0}</strong><span>Verified emails</span></Box>}
               {job.execution && <>
@@ -327,8 +343,15 @@ export default function Finder() {
               </>}
               <Box><strong>{job.execution?.failedRequests ?? (job.failedWebsites || 0)}</strong><span>Failed requests</span></Box>
             </Box>
+            {bulk && <Stack direction="row" gap={1} flexWrap="wrap" sx={{ mt: 2 }} aria-label="Batch progress">
+              <Chip label={`${bulk.completed} of ${bulk.planned} batches complete`} color="primary" variant="outlined" />
+              {active && <Chip label={`${bulk.running} running · ${bulk.queued} queued`} variant="outlined" />}
+              {bulk.incomplete > 0 && <Chip label={`${bulk.incomplete} incomplete`} variant="outlined" />}
+            </Stack>}
             <ExecutionDetails execution={job.execution} />
             {job.error && <Alert severity={job.status === 'partial' ? 'warning' : 'error'} sx={{ mt: 2 }}>{job.error}</Alert>}
+            {job.canResume && <Button fullWidth disabled={submitting}
+              onClick={continueBulkSearch} variant="outlined" sx={{ mt: 2 }}>Resume search</Button>}
             {hasResults && <Button onClick={() => navigate(`/history/${job._id}`)} fullWidth variant="outlined" sx={{ mt: 2.5 }}>View discovered emails</Button>}
             {csvUrl && <Button href={csvUrl} fullWidth variant="contained" startIcon={<DownloadRoundedIcon />} sx={{ mt: 1 }}>Download found emails CSV</Button>}
             {job.status === 'failed' && <Chip label="Job failed" color="error" sx={{ mt: 2 }} />}

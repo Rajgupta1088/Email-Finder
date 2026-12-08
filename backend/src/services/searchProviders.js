@@ -23,6 +23,10 @@ export class SearchProviderError extends Error {
   }
 }
 
+function coolingDown(provider, retryAt) {
+  return Object.assign(new SearchProviderError('PROVIDER_RATE_LIMIT', `${provider} requests are cooling down. Try again later.`), { retryAt });
+}
+
 function retryDelay(headers, now) {
   const value = headers?.['retry-after'];
   if (value) return /^\d+(?:\.\d+)?$/.test(value) ? Number(value) * 1000 : Math.max(0, Date.parse(value) - now) || 0;
@@ -101,14 +105,14 @@ export function createSearchTransport(settings = config, {
       if (state.quotaUntil > current) throw new SearchProviderError('PROVIDER_QUOTA', `${provider} search quota is exhausted. Check the plan or wait for its reset.`);
       const scheduled = Math.max(current, state.nextAt, state.cooldownUntil);
       const delay = scheduled - current;
-      if (delay >= settings.searchTimeoutMs) throw new SearchProviderError('PROVIDER_RATE_LIMIT', `${provider} requests are cooling down. Try again later.`);
+      if (delay >= settings.searchTimeoutMs) throw coolingDown(provider, scheduled);
       state.nextAt = scheduled + settings.searchRequestIntervalMs;
       if (delay) {
         try { await sleep(delay, signal); } catch { throw new SearchProviderError('SEARCH_BUDGET', 'Search time budget exhausted.'); }
       }
       if (signal?.aborted) throw new SearchProviderError('SEARCH_BUDGET', 'Search time budget exhausted.');
       if (state.quotaUntil > now()) throw new SearchProviderError('PROVIDER_QUOTA', `${provider} search quota is exhausted. Check the plan or wait for its reset.`);
-      if (state.cooldownUntil > now()) throw new SearchProviderError('PROVIDER_RATE_LIMIT', `${provider} requests are cooling down. Try again later.`);
+      if (state.cooldownUntil > now()) throw coolingDown(provider, state.cooldownUntil);
       requests += 1;
       await event({ type: 'request' });
       try {
@@ -129,6 +133,7 @@ export function createSearchTransport(settings = config, {
         const backoff = Math.max(400 * 2 ** attempt, retryDelay(cause.response?.headers, now()));
         if (error.code === 'PROVIDER_RATE_LIMIT' || cause.response?.headers?.['retry-after']) {
           state.cooldownUntil = Math.max(state.cooldownUntil, now() + backoff);
+          error.retryAt = state.cooldownUntil;
         }
         if (error.code === 'PROVIDER_QUOTA') {
           const reset = Number(cause.response?.headers?.['x-ratelimit-reset']?.split(',')[1]);

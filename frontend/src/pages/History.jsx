@@ -152,8 +152,7 @@ export default function History() {
               <TableCell>
                 <Stack direction="row" spacing={1}>
                   <Button component={Link} to={`/history/${job._id}`} size="small" endIcon={<OpenInNewRoundedIcon />}>Results</Button>
-                  {job.status === 'partial' && job.mode === 'category' && job.expandLocations && job.execution?.moreLocations !== false &&
-                    <Button size="small" disabled={Boolean(continuing)} onClick={() => continueSearch(job)}>Continue</Button>}
+                  {job.canResume && <Button size="small" disabled={Boolean(continuing)} onClick={() => continueSearch(job)}>Resume</Button>}
                   <Button size="small" color="error" startIcon={<DeleteOutlineRoundedIcon />} onClick={() => confirmDelete([job._id], job)}>Delete</Button>
                 </Stack>
               </TableCell>

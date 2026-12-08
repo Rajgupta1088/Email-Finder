@@ -14,6 +14,7 @@ const labels = {
   searchMaxCrawlPages: 'Maximum crawl pages per search',
   searchRequestIntervalMs: 'Minimum provider request interval (ms)',
   jobConcurrency: 'Concurrent searches',
+  bulkSearchWorkers: 'Parallel bulk crawl workers',
   jobMaxRuntimeMs: 'Search time limit (ms)',
   crawlConcurrency: 'Concurrent website requests',
   crawlTimeoutMs: 'Request timeout (ms)',

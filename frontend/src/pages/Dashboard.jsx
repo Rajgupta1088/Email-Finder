@@ -20,6 +20,8 @@ export default function Dashboard() {
   const [stats, setStats] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  const [resuming, setResuming] = useState(null);
+  const [revision, setRevision] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -46,7 +48,22 @@ export default function Dashboard() {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, []);
+  }, [revision]);
+
+  const resumeSearch = async job => {
+    setResuming(job._id);
+    setError('');
+    try {
+      const { data } = await api.post(`/search/${job._id}/continue`);
+      setStats(current => ({ ...current, recentSearches: current.recentSearches.map(search =>
+        search._id === job._id ? data.data.job : search) }));
+      setRevision(value => value + 1);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setResuming(null);
+    }
+  };
 
   return (
     <Stack spacing={3}>
@@ -93,12 +110,18 @@ export default function Dashboard() {
                           <Typography fontWeight={650} noWrap>{job.category}</Typography>
                           <Typography variant="body2" color="text.secondary">{locationLabel || 'No location'}</Typography>
                           {job.progress?.phase && <Typography variant="caption" color="text.secondary">
-                            {job.execution?.round ? `Round ${job.execution.round} · ` : ''}{job.progress.phase}
+                            {job.execution?.round ? `Round ${job.execution.round} · ` : ''}
+                            {job.status === 'partial' && job.error ? job.error : job.progress.phase}
+                            {job.execution?.providerRetryAt && ` · ${new Date(job.execution.providerRetryAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`}
                           </Typography>}
                         </Box>
                         <Box className="recent-count"><Typography fontWeight={700}>{count || 0} / {job.targetEmails}</Typography><Typography variant="caption" color="text.secondary">{verifiedTarget ? 'verified' : 'emails'}</Typography></Box>
                         <span className={`status-pill status-${job.status}`}>{job.status}</span>
-                        <Button component={Link} to={`/history/${job._id}`} size="small">Open</Button>
+                        <Stack direction={{ xs: 'column', sm: 'row' }}>
+                          {job.canResume && <Button size="small" variant="outlined" disabled={Boolean(resuming)}
+                            onClick={() => resumeSearch(job)}>Resume</Button>}
+                          <Button component={Link} to={`/history/${job._id}`} size="small">Open</Button>
+                        </Stack>
                       </Box>
                     );
                   })}

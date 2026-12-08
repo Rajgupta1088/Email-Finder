@@ -246,7 +246,7 @@ function publicResult(item) {
 
 export async function* searchWebsiteBatches(input, formula, {
   settings = config, event = async () => {}, lookupOverture = findOvertureWebsites, lookupFintech = findFintechWebsites,
-  targetReached = () => false, previousLocations = [], ...runtime
+  targetReached = () => false, previousLocations = [], checkpointQuery, ...runtime
 } = {}) {
   settings = searchSettings(input, settings);
   const plan = geographicPlan(input, formula, settings, previousLocations);
@@ -289,6 +289,8 @@ export async function* searchWebsiteBatches(input, formula, {
 
   for (const item of queries) {
     if (runtime.signal?.aborted) break;
+    const progress = checkpointQuery?.get(plan.provider, item);
+    if (progress?.done) continue;
     const locationChanged = item.location && item.location !== currentLocation;
     if (locationChanged) {
       while (!expanding && remainingDirectoryBatches.length && !runtime.signal?.aborted) yield remainingDirectoryBatches.shift();
@@ -306,6 +308,7 @@ export async function* searchWebsiteBatches(input, formula, {
       const website = publicResult(item);
       return website && (currentLocation ? { ...website, location: currentLocation } : website);
     };
+    const checkpoint = value => checkpointQuery?.save(plan.provider, item, value);
     await event({ type: 'query', item });
     let finished = false;
     try {
@@ -315,19 +318,27 @@ export async function* searchWebsiteBatches(input, formula, {
         finished = true;
         yield [publicResult({ url: item.directUrl })];
       } else if (item.directory) {
-        const websites = (await directoryPage(item, locationInput, { settings, signal: runtime.signal, lookupOverture, lookupFintech }))
-          .map(websiteResult).filter(Boolean);
+        let websites = progress?.page?.websites;
+        if (!websites) {
+          if (checkpointQuery) await checkpoint({ requesting: true });
+          if (runtime.signal?.aborted) break;
+          websites = (await directoryPage(item, locationInput, { settings, signal: runtime.signal, lookupOverture, lookupFintech }))
+            .map(websiteResult).filter(Boolean);
+          if (checkpointQuery) await checkpoint({ page: { websites } });
+        }
         directoryCompleted ||= websites.length > 0 || item.source === 'overture';
         if (item.source === 'overture') {
           if (!websites.length) await event({ type: 'warning', message: 'Overture Places found no company websites matching this category and city.' });
         }
-        await event({ type: 'page', resultCount: websites.length });
-        await event({ type: 'complete', item });
-        finished = true;
+        if (!progress?.page) await event({ type: 'page', resultCount: websites.length });
+        if (!checkpointQuery) {
+          await event({ type: 'complete', item });
+          finished = true;
+        }
         const batchSize = input.webResearch ? 12 : 25;
         for (let index = 0; index < websites.length && !runtime.signal?.aborted; index += batchSize) {
           const batch = websites.slice(index, index + batchSize);
-          if (input.webResearch && index > 0) remainingDirectoryBatches.push(batch);
+          if (!checkpointQuery && input.webResearch && index > 0) remainingDirectoryBatches.push(batch);
           else yield batch;
         }
       } else {
@@ -336,29 +347,44 @@ export async function* searchWebsiteBatches(input, formula, {
           announcedWikidata = true;
           await event({ type: 'info', message: 'Checking Wikidata for additional company websites.' });
         }
-        const signatures = new Set();
+        const signatures = new Set(progress?.signatures);
         const providerPageLimit = ['brave', 'google'].includes(settings.searchProvider) ? 10 : Infinity;
         const requestedPages = input.scanAll ? settings.searchMaxRequests : settings.searchMaxPagesPerQuery;
         const pageLimit = input.mode === 'google' ? 10 : Math.min(requestedPages, providerPageLimit);
-        let cursor = null;
-        for (let index = 0; index < pageLimit; index += 1) {
-          const page = await searchPage(item.providerQuery, index, cursor, get, settings);
-          const websites = page.websites.map(websiteResult).filter(Boolean);
+        let cursor = progress?.cursor ?? null;
+        let savedPage = progress?.page;
+        for (let index = progress?.index ?? 0; index < pageLimit && !runtime.signal?.aborted; index += 1) {
+          let page = savedPage;
+          const fetched = !page;
+          savedPage = undefined;
+          if (!page) {
+            if (checkpointQuery) await checkpoint({ index, cursor, signatures: [...signatures], requesting: true });
+            if (runtime.signal?.aborted) break;
+            const { websites: rawWebsites, ...metadata } = await searchPage(item.providerQuery, index, cursor, get, settings);
+            page = { ...metadata, websites: rawWebsites.map(websiteResult).filter(Boolean) };
+            if (checkpointQuery) await checkpoint({ index, cursor, signatures: [...signatures], page });
+          }
+          const { websites } = page;
           const signature = page.signature ?? [...new Set(websites.map(website => website.url))].sort().join('\n');
           if (settings.searchProvider !== 'google' && signature && signatures.has(signature)) break;
           if (signature) signatures.add(signature);
-          await event({ type: 'page', resultCount: page.resultCount, message: page.warning, providerPage: true });
+          if (fetched) await event({ type: 'page', resultCount: page.resultCount, message: page.warning, providerPage: true });
           const pageCapped = index + 1 >= pageLimit || !canSearchHere();
           if (!page.next || pageCapped) {
             if (page.next) pageLimitHit = true;
-            await event({ type: 'complete', item });
-            finished = true;
+            if (!checkpointQuery) {
+              await event({ type: 'complete', item });
+              finished = true;
+            }
           }
           if (websites.length) yield websites;
-          if (!page.next || pageCapped) break;
+          if (!page.next || pageCapped || runtime.signal?.aborted) break;
           cursor = page.next;
+          if (checkpointQuery) await checkpoint({ index: index + 1, cursor, signatures: [...signatures] });
         }
       }
+      if (runtime.signal?.aborted && checkpointQuery) break;
+      if (checkpointQuery) await checkpoint({ done: true });
       succeeded = true;
       if (!finished) await event({ type: 'complete', item });
       if (!expanding && !item.directory && remainingDirectoryBatches.length && !runtime.signal?.aborted) yield remainingDirectoryBatches.shift();
@@ -369,8 +395,10 @@ export async function* searchWebsiteBatches(input, formula, {
         await event({ type: 'failure', code: queryError.code, message: queryError.message });
       } else if (input.webResearch && error instanceof SearchProviderError && error.code !== 'UNSUPPORTED_QUERY') {
         providerError = error;
-        await event({ type: error.code === 'SEARCH_BUDGET' ? 'limit' : 'warning', code: error.code, message: error.message });
+        await event({ type: error.code === 'SEARCH_BUDGET' ? 'limit' : 'warning', code: error.code,
+          message: error.message, retryAt: error.retryAt });
       } else if (error.code === 'UNSUPPORTED_QUERY') {
+        if (checkpointQuery) await checkpoint({ done: true });
         queryError = error;
       } else if (directoryCompleted && error instanceof SearchProviderError && error.code !== 'SEARCH_BUDGET') {
         await event({ type: 'failure', code: error.code, message: error.message });

@@ -49,5 +49,6 @@ export const config = {
   crawlDomainDelayMs: nonNegativeInteger('CRAWL_DOMAIN_DELAY_MS', 1000),
   crawlMaxRedirects: numberFromEnv('CRAWL_MAX_REDIRECTS', 4),
   jobMaxRuntimeMs: numberFromEnv('JOB_MAX_RUNTIME_MS', 900000),
-  jobConcurrency: Math.min(4, numberFromEnv('JOB_CONCURRENCY', 2))
+  jobConcurrency: Math.min(4, numberFromEnv('JOB_CONCURRENCY', 2)),
+  bulkSearchWorkers: Math.min(50, numberFromEnv('BULK_SEARCH_WORKERS', 20))
 };

@@ -1,0 +1,21 @@
+$kind: http-request
+name: Resume a bulk Auto Finder job
+order: 10700
+url: '{{base_url}}/search/{{resume_job_id}}/continue'
+method: POST
+scripts:
+  - type: beforeRequest
+    language: text/javascript
+    code: |-
+      if (!pm.environment.get("resume_job_id")) pm.execution.skipRequest();
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Accepts resume for the specified job", function () {
+        pm.response.to.have.status(202);
+        pm.expect(pm.response.json().data.job._id).to.equal(pm.environment.get("resume_job_id"));
+      });
+      pm.test("The accepted job is queued or has already started", function () {
+        const job = pm.response.json().data.job;
+        pm.expect(job.status).to.be.oneOf(["queued", "searching", "discovering", "extracting", "partial", "completed"]);
+      });

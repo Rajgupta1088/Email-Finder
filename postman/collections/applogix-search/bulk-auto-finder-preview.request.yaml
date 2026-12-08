@@ -1,0 +1,24 @@
+$kind: http-request
+name: Bulk Auto Finder preview
+order: 10600
+url: '{{base_url}}/search/preview'
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {"category":"Logistics","country":"India","targetEmails":20000}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Accepts a 20,000-email Auto Finder request", function () {
+        pm.response.to.have.status(200);
+      });
+      pm.test("Plans 200 batches of 100 emails", function () {
+        const bulk = pm.response.json().data.bulk;
+        pm.expect(bulk.batchSize).to.equal(100);
+        pm.expect(bulk.planned).to.equal(200);
+        pm.expect(bulk.queued).to.equal(200);
+      });

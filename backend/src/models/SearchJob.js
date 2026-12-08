@@ -11,6 +11,7 @@ const searchJobSchema = new mongoose.Schema({
   websiteUrls: { type: [String], default: undefined },
   strategies: { type: [String], default: undefined },
   execution: mongoose.Schema.Types.Mixed,
+  bulk: mongoose.Schema.Types.Mixed,
   targetEmails: { type: Number, required: true },
   targetBasis: { type: String, enum: ['verified', 'published'] },
   webResearch: Boolean,
@@ -37,6 +38,7 @@ const searchJobSchema = new mongoose.Schema({
   errorCode: String,
   startedAt: { type: Date, default: null },
   completedAt: { type: Date, default: null },
+  resumeRequestedAt: Date,
   removedAt: Date
 }, { timestamps: true, bufferCommands: false });
 

@@ -21,6 +21,7 @@ router.get('/', (_req, res) => {
       searchMaxCrawlPages: config.searchMaxCrawlPages,
       searchRequestIntervalMs: config.searchRequestIntervalMs,
       jobConcurrency: config.jobConcurrency,
+      bulkSearchWorkers: config.bulkSearchWorkers,
       jobMaxRuntimeMs: config.jobMaxRuntimeMs,
       crawlConcurrency: config.crawlConcurrency,
       crawlTimeoutMs: config.crawlTimeoutMs,

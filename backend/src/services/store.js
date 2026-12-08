@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { config } from '../config.js';
 import { Email } from '../models/Email.js';
 import { SearchJob } from '../models/SearchJob.js';
+import { BulkSearchCheckpoint } from '../models/BulkSearchCheckpoint.js';
 import { createSqliteStore } from './sqliteStore.js';
 import { activeJobStatuses, describeSearchJob } from './jobStatus.js';
 import { verificationProvider } from './emailVerification.js';
@@ -99,12 +100,22 @@ const mongoStore = {
     return { jobs: jobs.map(describeSearchJob), total };
   },
   async pendingJobIds() {
-    const jobs = await SearchJob.find({ ...visibleJobs, status: { $in: activeJobStatuses } }).sort({ createdAt: 1 }).select('_id').lean();
+    const jobs = await SearchJob.find({ ...visibleJobs, $or: [
+      { status: { $in: activeJobStatuses } }, { resumeRequestedAt: { $ne: null } }
+    ] }).sort({ createdAt: 1 }).select('_id').lean();
     return jobs.map(job => job._id);
   },
-  async requeuePartialJob(id) {
+  async requeuePartialJob(id, bulk) {
     const result = await SearchJob.updateOne({ _id: id, ...visibleJobs, status: 'partial' }, { $set: {
-      status: 'queued', completedAt: null, error: null, errorCode: null, 'progress.phase': 'Queued to continue'
+      status: 'queued', completedAt: null, error: null, errorCode: null, 'progress.phase': 'Queued to continue', ...(bulk && { bulk })
+    } });
+    return result.modifiedCount > 0;
+  },
+  async requestBulkResume(job, phase) {
+    const result = await SearchJob.updateOne({ _id: job._id, ...visibleJobs, status: job.status,
+      updatedAt: job.updatedAt, resumeRequestedAt: null }, { $set: {
+      status: 'queued', completedAt: null, error: null, errorCode: null, 'progress.phase': phase,
+      resumeRequestedAt: new Date(), 'bulk.running': 0, 'bulk.incomplete': 0, 'bulk.queued': job.bulk.planned - job.bulk.completed
     } });
     return result.modifiedCount > 0;
   },
@@ -123,6 +134,42 @@ const mongoStore = {
       { ...filter, sourceReferences: { $not: { $elemMatch: reference } } },
       { $push: { sourceReferences: { ...reference, searchLocation: searchLocationOf(email), discoveredAt: new Date() } } }
     );
+  },
+  async getBulkContacts(searchJobId) {
+    await Email.init();
+    return Email.find({ searchJobId, bulkBatch: { $exists: true } })
+      .select('normalizedEmail bulkBatch verification').lean();
+  },
+  async saveBulkEmail(email, searchJobId, bulkBatch) {
+    const now = new Date();
+    const source = { sourceUrl: email.sourceUrl, searchJobId, searchLocation: searchLocationOf(email), discoveredAt: now };
+    try {
+      const result = await Email.updateOne({ normalizedEmail: email.normalizedEmail }, { $setOnInsert: {
+        ...email, searchJobId, bulkBatch, searchJobIds: [searchJobId], sourceReferences: [source],
+        discoveredAt: now, createdAt: now, updatedAt: now
+      } }, { upsert: true, timestamps: false });
+      return result.upsertedCount === 1;
+    } catch (error) {
+      if (error.code !== 11000) throw error;
+      return false;
+    }
+  },
+  async getBulkCheckpoints(searchJobId) {
+    const rows = await BulkSearchCheckpoint.find({ searchJobId, queryProgress: { $exists: false } }).select('key -_id').lean();
+    return rows.map(row => row.key);
+  },
+  saveBulkCheckpoint(searchJobId, key) {
+    return BulkSearchCheckpoint.updateOne({ _id: `${searchJobId}:${key}` }, {
+      $setOnInsert: { searchJobId, key }
+    }, { upsert: true });
+  },
+  getBulkQueryProgress(searchJobId) {
+    return BulkSearchCheckpoint.find({ searchJobId, queryProgress: { $exists: true } }).select('key queryProgress -_id').lean();
+  },
+  saveBulkQueryProgress(searchJobId, key, queryProgress) {
+    return BulkSearchCheckpoint.updateOne({ _id: `${searchJobId}:${key}` }, {
+      $setOnInsert: { searchJobId, key }, $set: { queryProgress }
+    }, { upsert: true });
   },
   async listEmailCategories() {
     const [categories, jobIds] = await Promise.all([Email.distinct('category'), Email.distinct('searchJobIds')]);

@@ -11,47 +11,21 @@ import { formulaContactPaths, matchesFormulaSite, matchesFormulaAddress, parseSe
 
 import { isAllowedEmail } from './emailExtraction.js';
 import { companyWebsiteCandidates } from './businessSiteResearch.js';
+import { buildEmailRecord, isEmailTypeAllowed } from './searchContacts.js';
+import { processBulkSearch } from './bulkSearchService.js';
 
 const activeSearches = new Set();
 const pendingSearches = [];
+const runningControllers = new Map();
 let runningSearches = 0;
-
-const personalDomains = new Set([
-  'gmail.com', 'googlemail.com', 'yahoo.com', 'yahoo.co.uk', 'ymail.com',
-  'outlook.com', 'hotmail.com', 'hotmail.co.uk', 'live.com', 'icloud.com',
-  'me.com', 'aol.com', 'proton.me', 'protonmail.com', 'gmx.com', 'gmx.net',
-  'mail.com', 'yandex.com', 'yandex.ru'
-]);
-
-const isEmailTypeAllowed = (email, emailType) => {
-  const domain = email.toLowerCase().split('@').at(-1);
-  const isGmail = domain === 'gmail.com';
-  return emailType === 'all' || (emailType === 'gmail' && isGmail) ||
-    (emailType === 'business' && !personalDomains.has(domain));
-};
-
-function buildEmailRecord({ email, sourceUrl }, job, location = job) {
-  const normalizedEmail = email.toLowerCase();
-  const domain = normalizedEmail.split('@').at(-1);
-  const emailType = domain === 'gmail.com' ? 'gmail' : personalDomains.has(domain) ? 'other' : 'business';
-  return {
-    email: normalizedEmail,
-    normalizedEmail,
-    emailType,
-    sourceUrl,
-    category: job.category,
-    country: location.country,
-    state: location.state,
-    city: location.city
-  };
-}
 
 export async function processSearchJob(jobId, {
   store = getStore(), findBatches = searchWebsiteBatches, crawl = crawlWebsite, resume = false,
-  verify = verifyStoredEmails, settings = config
+  verify = verifyStoredEmails, settings = config, interrupt
 } = {}) {
   const job = await store.getJob(jobId);
-  if (!job || (resume && !activeJobStatuses.includes(job.status))) return;
+  if (!job || (resume && !activeJobStatuses.includes(job.status) && !job.resumeRequestedAt)) return;
+  if (job.bulk) return processBulkSearch(job, { store, findBatches, crawl, verify, settings, interrupt });
   const startedAt = Date.now();
   const signal = AbortSignal.timeout(settings.jobMaxRuntimeMs);
   const verificationRequired = job.verificationRequired === true;
@@ -405,33 +379,56 @@ export async function processSearchJob(jobId, {
   }
 }
 
-export function queueSearchJob(jobId, { resume = false } = {}) {
+export function queueSearchJob(jobId, { resume = false, notBefore = 0 } = {}) {
   const id = String(jobId);
   if (activeSearches.has(id)) return;
   activeSearches.add(id);
+  const delay = notBefore - Date.now();
+  if (delay > 0) {
+    setTimeout(() => {
+      activeSearches.delete(id);
+      queueSearchJob(jobId, { resume, notBefore });
+    }, Math.min(delay, 2_147_483_647)).unref();
+    return;
+  }
   pendingSearches.push({ jobId, resume });
   runQueuedSearches();
 }
 
 export async function recoverSearchJobs({ store = getStore(), queue = queueSearchJob } = {}) {
-  for (const id of await store.pendingJobIds()) queue(id, { resume: true });
+  for (const id of await store.pendingJobIds()) {
+    const job = await store.getJob(id);
+    if (!job) continue;
+    const notBefore = job.bulk && job.execution?.providerRetryAt;
+    queue(id, { resume: true, ...(notBefore && { notBefore }) });
+  }
+}
+
+export function resumeBulkSearch(job) {
+  const id = String(job._id);
+  if (runningControllers.has(id) && !(job.status === 'queued' && job.execution?.providerRetryAt > Date.now())) runningControllers.get(id).abort();
+  else queueSearchJob(job._id, { resume: true, notBefore: job.execution?.providerRetryAt });
 }
 
 function runQueuedSearches() {
   while (pendingSearches.length && runningSearches < config.jobConcurrency) {
     const { jobId, resume } = pendingSearches.shift();
+    const id = String(jobId);
+    const controller = new AbortController();
+    runningControllers.set(id, controller);
     runningSearches += 1;
     setImmediate(async () => {
       let continueSearch;
       try {
-        continueSearch = await processSearchJob(jobId, { resume });
+        continueSearch = await processSearchJob(jobId, { resume, interrupt: controller.signal });
       } catch (error) {
         logger.error({ err: error, jobId: String(jobId) }, 'Unhandled background search error');
       } finally {
-        activeSearches.delete(String(jobId));
+        activeSearches.delete(id);
+        runningControllers.delete(id);
         runningSearches -= 1;
-        if (continueSearch) queueSearchJob(jobId, { resume: true });
-        else runQueuedSearches();
+        if (controller.signal.aborted || continueSearch) queueSearchJob(jobId, { resume: true, notBefore: continueSearch?.notBefore });
+        runQueuedSearches();
       }
     });
   }
