@@ -171,7 +171,7 @@ export async function requireUser(req,res,next) {
     next();
   } catch(error) { next(error); }
 }
-const requireAdmin = (req,res,next) => req.user.role === 'superadmin' ? next() : deny(res,403,'Super Admin access is required.');
+export const requireAdmin = (req,res,next) => req.user.role === 'superadmin' ? next() : deny(res,403,'Super Admin access is required.');
 
 const attempts = new Map();
 authRoutes.use((_req,res,next)=>{res.set('Cache-Control','no-store');next();});

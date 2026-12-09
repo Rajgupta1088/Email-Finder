@@ -11,6 +11,7 @@ const History = lazy(() => import('./pages/History.jsx'));
 const EmailResults = lazy(() => import('./pages/EmailResults.jsx'));
 const Settings = lazy(() => import('./pages/Settings.jsx'));
 const PlacesInformation = lazy(() => import('./pages/PlacesInformation.jsx'));
+const KeepAlive = lazy(() => import('./pages/KeepAlive.jsx'));
 
 export default function App() {
   return (
@@ -25,6 +26,7 @@ export default function App() {
         <Route path="history/:jobId" element={<Suspense fallback={<Box className="center-state"><CircularProgress /></Box>}><EmailResults /></Suspense>} />
         <Route path="emails" element={<Suspense fallback={<Box className="center-state"><CircularProgress /></Box>}><EmailResults /></Suspense>} />
         <Route path="settings" element={<Suspense fallback={<Box className="center-state"><CircularProgress /></Box>}><Settings /></Suspense>} />
+        <Route path="keep-alive" element={<Suspense fallback={<Box className="center-state"><CircularProgress /></Box>}><KeepAlive /></Suspense>} />
         <Route path="places-information" element={<Suspense fallback={<Box className="center-state"><CircularProgress /></Box>}><PlacesInformation /></Suspense>} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>

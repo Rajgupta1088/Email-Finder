@@ -1,0 +1,5 @@
+$kind: collection
+name: Email Finder Keep-Alive
+description: Public liveness and monitoring access checks.
+variables:
+  base_url: 'http://127.0.0.1:4002'

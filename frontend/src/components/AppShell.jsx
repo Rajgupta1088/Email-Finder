@@ -12,6 +12,7 @@ import MailOutlineRoundedIcon from '@mui/icons-material/MailOutlineRounded';
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
 import MenuRoundedIcon from '@mui/icons-material/MenuRounded';
 import AutoAwesomeRoundedIcon from '@mui/icons-material/AutoAwesomeRounded';
+import MonitorHeartOutlinedIcon from '@mui/icons-material/MonitorHeartOutlined';
 import { useAuth } from '../pages/Auth.jsx';
 import { api } from '../api.js';
 
@@ -26,7 +27,11 @@ const navigation = [
 export default function AppShell() {
   const { user, setUser } = useAuth();
   const [logoutError, setLogoutError] = useState(false);
-  const links = user.role === 'superadmin' ? [...navigation, { label: 'User Management', path: '/users', icon: <SettingsOutlinedIcon /> }] : navigation;
+  const links = user.role === 'superadmin' ? [
+    ...navigation,
+    { label: 'User Management', path: '/users', icon: <SettingsOutlinedIcon /> },
+    { label: 'Auto Keep-Alive', path: '/keep-alive', icon: <MonitorHeartOutlinedIcon /> }
+  ] : navigation;
   async function logout() {
     try { await api.post('/auth/logout'); setUser(null); }
     catch { setLogoutError(true); }

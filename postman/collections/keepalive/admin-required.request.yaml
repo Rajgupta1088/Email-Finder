@@ -1,0 +1,13 @@
+$kind: http-request
+name: Monitoring management requires authentication
+order: 2000
+url: '{{base_url}}/api/keepalive/status'
+method: GET
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Anonymous requests cannot read monitoring settings", function () {
+        pm.response.to.have.status(401);
+        pm.expect(pm.response.json().success).to.equal(false);
+      });

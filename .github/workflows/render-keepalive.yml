@@ -1,0 +1,43 @@
+name: Render keep-alive
+
+on:
+  schedule:
+    # Each entry identifies a nominal slot, even if GitHub starts the job late.
+    - cron: '3 * * * *'
+    - cron: '13 * * * *'
+    - cron: '23 * * * *'
+    - cron: '33 * * * *'
+    - cron: '43 * * * *'
+    - cron: '53 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: render-keepalive
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    if: >-
+      github.ref_name == github.event.repository.default_branch &&
+      (github.event_name == 'workflow_dispatch' ||
+      (vars.KEEPALIVE_SCHEDULER_ENABLED == 'true' && vars[vars.KEEPALIVE_VARIABLE_NAME || 'KEEPALIVE_CONFIG'] != ''))
+    runs-on: ubuntu-slim
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Check configured public health endpoints
+        env:
+          KEEPALIVE_CONFIG: ${{ vars[vars.KEEPALIVE_VARIABLE_NAME || 'KEEPALIVE_CONFIG'] }}
+          KEEPALIVE_SECRET: ${{ secrets.KEEPALIVE_SECRET }}
+          KEEPALIVE_CRON: ${{ github.event.schedule }}
+        run: node scripts/render-keepalive.mjs

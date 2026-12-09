@@ -5,6 +5,7 @@ import { activeJobStatuses, describeSearchJob } from './jobStatus.js';
 import { verificationProvider } from './emailVerification.js';
 import { emailCategoryKey, uniqueEmailCategories } from './emailCategories.js';
 import { searchLocationOf } from './searchLocations.js';
+import { createSqliteKeepAliveStore } from '../keepalive/store.js';
 
 export function createSqliteStore(DatabaseSync, file) {
   if (file !== ':memory:') mkdirSync(dirname(file), { recursive: true });
@@ -96,6 +97,7 @@ export function createSqliteStore(DatabaseSync, file) {
 
   return {
     close: () => db.close(),
+    keepAlive: createSqliteKeepAliveStore(db, transaction),
     createJob(input) {
       const timestamp = now();
       const job = {

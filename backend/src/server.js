@@ -5,7 +5,9 @@ import { logger } from './utils/logger.js';
 import { drainEmailVerification } from './services/emailVerification.js';
 import { recoverSearchJobs, startSearchQueue, stopSearchQueue } from './services/jobService.js';
 import { startRenderWorker } from './services/renderWorker.js';
-import { connectDatabase, databaseType, disconnectDatabase } from './services/store.js';
+import { connectDatabase, databaseType, disconnectDatabase, getStore } from './services/store.js';
+import { stopKeepAlive } from './keepalive/routes.js';
+import { seedRenderTarget } from './keepalive/configuration.js';
 
 if (config.onRender && (!config.mongoUri || !servesFrontend)) {
   logger.error('Render requires MONGODB_URI and a production build in frontend/dist.');
@@ -17,6 +19,10 @@ try {
   await connectDatabase();
   startupStage = 'authentication initialization';
   await initializeAuth();
+  if (config.onRender) {
+    startupStage = 'keep-alive initialization';
+    await seedRenderTarget(getStore().keepAlive, process.env.RENDER_EXTERNAL_URL);
+  }
   logger.info({ databaseType }, 'Database connected');
   if (!config.onRender) {
     await recoverSearchJobs().catch(err => logger.warn({ err }, 'Could not recover unfinished searches'));
@@ -54,6 +60,7 @@ const server = app.listen(config.port, '0.0.0.0', () => {
 async function shutdown(signal, exitCode = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
+  stopKeepAlive();
   logger.info({ signal }, 'Shutting down');
   const deadline = setTimeout(() => {
     logger.warn('Shutdown deadline reached. Unfinished searches will recover from saved progress.');

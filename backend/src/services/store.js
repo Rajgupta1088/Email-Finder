@@ -8,6 +8,7 @@ import { activeJobStatuses, describeSearchJob } from './jobStatus.js';
 import { verificationProvider } from './emailVerification.js';
 import { emailCategoryKey, uniqueEmailCategories } from './emailCategories.js';
 import { searchLocationOf } from './searchLocations.js';
+import { initializeKeepAliveIndexes, mongoKeepAliveStore } from '../keepalive/store.js';
 
 const escapeRegex = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const visibleJobs = { removedAt: null };
@@ -18,6 +19,7 @@ export const databaseType = config.mongoUri ? 'mongodb' : 'sqlite';
 export async function connectDatabase() {
   if (config.mongoUri) {
     await mongoose.connect(config.mongoUri, { serverSelectionTimeoutMS: 5000 });
+    await initializeKeepAliveIndexes();
     return;
   }
   const { DatabaseSync } = await import('node:sqlite');
@@ -66,6 +68,7 @@ async function emailFilter({ search, emailType, searchJobId, verificationStatus,
 }
 
 const mongoStore = {
+  keepAlive: mongoKeepAliveStore,
   createJob: input => SearchJob.create(input),
   getJob: async id => describeSearchJob(await SearchJob.findOne({ _id: id, ...visibleJobs }).lean()),
   async removeJob(id) {

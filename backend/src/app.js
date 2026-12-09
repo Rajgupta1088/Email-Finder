@@ -10,6 +10,7 @@ import emailRoutes from './routes/emailRoutes.js';
 import dashboardRoutes from './routes/dashboardRoutes.js';
 import healthRoutes from './routes/healthRoutes.js';
 import settingsRoutes from './routes/settingsRoutes.js';
+import { createKeepAliveRoutes, keepAliveReport } from './keepalive/routes.js';
 import { config } from './config.js';
 import { logger } from './utils/logger.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
@@ -21,7 +22,11 @@ app.disable('x-powered-by');
 app.use(cors({ origin: config.clientOrigin.split(',').map(origin => origin.trim()), credentials: true }));
 app.use(express.json({ limit: '32kb' }));
 app.use(pinoHttp({ logger, serializers: { req: req => ({ method: req.method, url: req.url }), res: res => ({ statusCode: res.statusCode }) } }));
+app.get('/health', (_req, res) => {
+  res.set('Cache-Control', 'no-store').json({ status: 'ok', service: 'email-finder', timestamp: new Date().toISOString() });
+});
 app.use('/api/health', healthRoutes);
+app.post('/api/keepalive/report', ...keepAliveReport);
 app.use('/api', protectWrites);
 app.use('/api/auth', authRoutes);
 app.use('/api', requireUser);
@@ -30,6 +35,7 @@ app.use('/api/places', placesRoutes);
 app.use('/api/emails', emailRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/settings', settingsRoutes);
+app.use('/api/keepalive', createKeepAliveRoutes());
 
 const webBuild = fileURLToPath(new URL('../../frontend/dist', import.meta.url));
 const webIndex = join(webBuild, 'index.html');

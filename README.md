@@ -67,12 +67,14 @@ For manual setup, choose a **Free Web Service**, leave **Root Directory** blank,
 | Runtime and version | Node, `NODE_VERSION=24.x` |
 | Build command | `npm ci --include=dev && npm run build` |
 | Start command | `exec node backend/src/server.js` |
-| Health check path | `/` |
+| Health check path | `/health` |
 | App mode | `NODE_ENV=production` |
 | Dependency install | `SKIP_INSTALL_DEPS=true` so the build command runs the lockfile install once |
 | Job concurrency | `JOB_CONCURRENCY=1`, `BULK_SEARCH_WORKERS=3` |
 
-The start command runs the same entry point as `npm start` directly so Node receives Render's shutdown signal. The app listens on `0.0.0.0:$PORT`, enables secure session cookies, and fails startup on Render if the frontend build or MongoDB is unavailable. `/` checks that the app can serve the built dashboard without consuming search-provider quota. `/api/health` remains available for diagnosing provider and database connectivity. [Blueprint reference](https://render.com/docs/blueprint-spec) · [Render shutdown behavior](https://render.com/docs/deploys#graceful-shutdown)
+The start command runs the same entry point as `npm start` directly so Node receives Render's shutdown signal. The app listens on `0.0.0.0:$PORT`, enables secure session cookies, and fails startup on Render if the frontend build or MongoDB is unavailable. `/health` serves a lightweight liveness response. `/api/health` remains available for diagnosing provider and database connectivity. [Blueprint reference](https://render.com/docs/blueprint-spec) · [Render shutdown behavior](https://render.com/docs/deploys#graceful-shutdown)
+
+Super Admins can manage independent GitHub Actions health checks under **Auto Keep-Alive**. Follow [the keep-alive setup guide](KEEPALIVE_SETUP.md) to configure reporting and enable the schedule.
 
 - **Bulk searches.** MongoDB stores saved contacts, completed location and site checkpoints, query progress, and provider retry times. A worker lease stops overlapping Render deploys from processing the same queue. On shutdown the worker stops taking new work and cancels in-flight requests. On startup it reads pending jobs from Atlas. Work interrupted before a checkpoint can be retried. Standard searches track progress more coarsely and may revisit sources. Render Free sleeps after 15 minutes without incoming traffic, so a sleeping app resumes jobs on the next wake-up. This tier is best for demos and smaller runs. Sustained collection of 20,000 contacts per day depends on uptime, available sources, provider quotas, and database capacity. [Render Free limits](https://render.com/docs/free) · [Atlas Free limits](https://www.mongodb.com/docs/atlas/reference/free-shared-limitations/)
 - **Email verification.** Render blocks outbound TCP port 25. Syntax and DNS checks still run, and a routable address without a mailbox verdict remains **Unknown**. Auto Finder counts published addresses. Workflows that target verified addresses may stop short, and verified-only exports only include addresses already verified. Local and container deployments retain SMTP verification when their networks allow it. [Render Free networking limits](https://render.com/docs/free#other-limitations)
