@@ -4,4 +4,7 @@ frontend/dist
 backend/coverage
 .git
 .env
+**/.env
+**/.env.*
+.data
 npm-debug.log*

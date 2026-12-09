@@ -33,7 +33,8 @@ app.use('/api/settings', settingsRoutes);
 
 const webBuild = fileURLToPath(new URL('../../frontend/dist', import.meta.url));
 const webIndex = join(webBuild, 'index.html');
-if (config.nodeEnv === 'production' && existsSync(webIndex)) {
+export const servesFrontend = config.nodeEnv === 'production' && existsSync(webIndex);
+if (servesFrontend) {
   app.use('/api', notFoundHandler);
   app.use(express.static(webBuild, { index: false, redirect: false }));
   app.get('*', (req, res, next) => {

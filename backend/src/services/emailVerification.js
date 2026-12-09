@@ -68,7 +68,7 @@ function untilAbort(start, signal) {
 
 export async function verifyMailbox(address, {
   dns = resolver, locate = resolvePublicUrl, probe = probeMailbox,
-  helo = config.smtpHeloName, from = config.smtpProbeFrom, signal: jobSignal
+  helo = config.smtpHeloName, from = config.smtpProbeFrom, signal: jobSignal, smtpAvailable = !config.onRender
 } = {}) {
   const checkedAt = new Date().toISOString();
   let domainValidated = false;
@@ -91,6 +91,7 @@ export async function verifyMailbox(address, {
   if (route.invalid) return result('invalid', route.invalid);
   if (route.unknown) return result('unknown', route.unknown);
   domainValidated = true;
+  if (!smtpAvailable) return result('unknown', 'smtp_connection_failed');
   if ((helo && !heloName) || (from && !sender)) return result('unknown', 'invalid_smtp_identity');
 
   let foundPublicHost = false;
@@ -131,6 +132,7 @@ export function verifyStoredEmails(store, addresses, validate = verifyBatch, { s
     const pending = unique.filter(address => !results.has(address));
     if (pending.length && !signal?.aborted) {
       const fresh = await validate(pending, signal);
+      if (signal?.aborted) return results;
       await store.saveEmailVerifications(fresh);
       for (const { address, verification } of await store.getEmailVerifications(pending)) {
         if (verification?.provider === verificationProvider) results.set(address, verification);
@@ -143,4 +145,8 @@ export function verifyStoredEmails(store, addresses, validate = verifyBatch, { s
     if (signal.aborted) return new Map();
     throw error;
   }) : work;
+}
+
+export function drainEmailVerification() {
+  return verificationQueue;
 }

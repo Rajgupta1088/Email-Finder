@@ -1,29 +1,80 @@
-import { app } from './app.js';
+import { app, servesFrontend } from './app.js';
 import { disconnectAuth, initializeAuth } from './services/auth.js';
 import { config } from './config.js';
 import { logger } from './utils/logger.js';
-import { recoverSearchJobs } from './services/jobService.js';
+import { drainEmailVerification } from './services/emailVerification.js';
+import { recoverSearchJobs, startSearchQueue, stopSearchQueue } from './services/jobService.js';
+import { startRenderWorker } from './services/renderWorker.js';
 import { connectDatabase, databaseType, disconnectDatabase } from './services/store.js';
 
+if (config.onRender && (!config.mongoUri || !servesFrontend)) {
+  logger.error('Render requires MONGODB_URI and a production build in frontend/dist.');
+  process.exit(1);
+}
+
+let startupStage = 'database connection';
 try {
   await connectDatabase();
+  startupStage = 'authentication initialization';
   await initializeAuth();
   logger.info({ databaseType }, 'Database connected');
-  await recoverSearchJobs().catch(err => logger.warn({ err }, 'Could not recover unfinished searches'));
+  if (!config.onRender) {
+    await recoverSearchJobs().catch(err => logger.warn({ err }, 'Could not recover unfinished searches'));
+  }
 } catch (error) {
+  if (config.onRender) {
+    logger.error({ stage: startupStage, name: error.name, code: error.code }, 'Render startup failed. Check MongoDB access and initial admin configuration.');
+    await disconnectDatabase();
+    process.exit(1);
+  }
   logger.warn({ err: error, databaseType }, 'Database unavailable');
 }
 
-const server = app.listen(config.port, () => logger.info(`API listening on port ${config.port}`));
-
-const shutdown = signal => {
-  logger.info({ signal }, 'Shutting down');
-  server.close(async () => {
-    disconnectAuth();
-    await disconnectDatabase();
-    process.exit(0);
-  });
+let releaseWorker;
+let shuttingDown = false;
+const workerError = error => {
+  if (shuttingDown) return;
+  logger.error({ name: error.name, code: error.code }, 'Render search worker stopped. Restarting to recover unfinished jobs.');
+  void shutdown('search worker failure', 1);
 };
+const server = app.listen(config.port, '0.0.0.0', () => {
+  logger.info({ host: '0.0.0.0', port: config.port }, 'API listening');
+  if (config.onRender && !shuttingDown) {
+    releaseWorker = startRenderWorker({
+      start() {
+        if (shuttingDown) return;
+        startSearchQueue();
+        void recoverSearchJobs().catch(workerError);
+      },
+      onError: workerError
+    });
+  }
+});
 
-process.on('SIGINT', shutdown);
-process.on('SIGTERM', shutdown);
+async function shutdown(signal, exitCode = 0) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  logger.info({ signal }, 'Shutting down');
+  const deadline = setTimeout(() => {
+    logger.warn('Shutdown deadline reached. Unfinished searches will recover from saved progress.');
+    process.exit(1);
+  }, 25_000).unref();
+  try {
+    await Promise.all([new Promise(resolve => server.close(resolve)), stopSearchQueue()]);
+    try {
+      await drainEmailVerification();
+      await releaseWorker?.();
+    } finally {
+      disconnectAuth();
+      await disconnectDatabase();
+    }
+  } catch (error) {
+    logger.error({ name: error.name, code: error.code }, 'Shutdown cleanup failed');
+    exitCode = 1;
+  } finally {
+    clearTimeout(deadline);
+    process.exit(exitCode);
+  }
+}
+
+for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { void shutdown(signal); });

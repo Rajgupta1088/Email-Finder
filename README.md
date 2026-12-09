@@ -50,6 +50,35 @@ npm run dev:api
 npm run dev:web
 ```
 
+## Deploy one free web service on Render
+
+The root `render.yaml` defines one **Free Node Web Service** from the `development` branch. Node serves the built dashboard and the API on the same HTTPS URL. MongoDB Atlas stores users, sessions, emails, jobs, and checkpoints. Deploy the repository root because Vite also imports shared code from `chrome-extension/`.
+
+1. Create or reuse a [MongoDB Atlas Free cluster](https://www.mongodb.com/docs/atlas/tutorial/deploy-free-tier-cluster/). Create a database user with read/write access to the application database. Include that database name in the Atlas connection string, for example `/email_finder`. URL-encode any special characters in the password.
+2. In Render, choose **New → Blueprint**, connect the repository, and select `development`. Supply `MONGODB_URI`, `SUPER_ADMIN_EMAIL`, and a `SUPER_ADMIN_PASSWORD` of 12–128 characters when prompted. These are service environment variables. The password initializes a new Super Admin account. An existing account keeps its password.
+3. In the Render service, open **Connect → Outbound**. Add the listed CIDR ranges to the [Atlas project IP access list](https://www.mongodb.com/docs/atlas/security/ip-access-list/). If the first deploy starts before the allowlist is in place, redeploy once Atlas access is configured. [Render outbound IPs](https://render.com/docs/outbound-ip-addresses)
+4. If using a keyed Exa subscription, add `EXA_API_KEY` under the service's **Environment** settings and redeploy. The default provider is `wikidata`, and Auto Finder web research uses Exa. The existing keyless Exa path is rate-limited. Set `SEARCH_PROVIDER=exa` if you want Exa as the default for ordinary web discovery as well. Keep provider keys and database credentials out of Git and `VITE_` variables, which are public in the browser build.
+5. Open the service URL, sign in, and run a small **Auto Finder** search. Check that the job and contact list survive a restart. Git pushes leave deployment timing under your control because application auto-deploy is disabled in the Blueprint.
+
+For manual setup, choose a **Free Web Service**, leave **Root Directory** blank, and configure these same settings. Render supplies `PORT` and `RENDER_EXTERNAL_URL`. Set `CLIENT_ORIGIN` only if you need to override the default origin, such as for a custom domain or an additional frontend.
+
+| Service setting | Value |
+|---|---|
+| Runtime and version | Node, `NODE_VERSION=24.x` |
+| Build command | `npm ci --include=dev && npm run build` |
+| Start command | `exec node backend/src/server.js` |
+| Health check path | `/` |
+| App mode | `NODE_ENV=production` |
+| Dependency install | `SKIP_INSTALL_DEPS=true` so the build command runs the lockfile install once |
+| Job concurrency | `JOB_CONCURRENCY=1`, `BULK_SEARCH_WORKERS=3` |
+
+The start command runs the same entry point as `npm start` directly so Node receives Render's shutdown signal. The app listens on `0.0.0.0:$PORT`, enables secure session cookies, and fails startup on Render if the frontend build or MongoDB is unavailable. `/` checks that the app can serve the built dashboard without consuming search-provider quota. `/api/health` remains available for diagnosing provider and database connectivity. [Blueprint reference](https://render.com/docs/blueprint-spec) · [Render shutdown behavior](https://render.com/docs/deploys#graceful-shutdown)
+
+- **Bulk searches.** MongoDB stores saved contacts, completed location and site checkpoints, query progress, and provider retry times. A worker lease stops overlapping Render deploys from processing the same queue. On shutdown the worker stops taking new work and cancels in-flight requests. On startup it reads pending jobs from Atlas. Work interrupted before a checkpoint can be retried. Standard searches track progress more coarsely and may revisit sources. Render Free sleeps after 15 minutes without incoming traffic, so a sleeping app resumes jobs on the next wake-up. This tier is best for demos and smaller runs. Sustained collection of 20,000 contacts per day depends on uptime, available sources, provider quotas, and database capacity. [Render Free limits](https://render.com/docs/free) · [Atlas Free limits](https://www.mongodb.com/docs/atlas/reference/free-shared-limitations/)
+- **Email verification.** Render blocks outbound TCP port 25. Syntax and DNS checks still run, and a routable address without a mailbox verdict remains **Unknown**. Auto Finder counts published addresses. Workflows that target verified addresses may stop short, and verified-only exports only include addresses already verified. Local and container deployments retain SMTP verification when their networks allow it. [Render Free networking limits](https://render.com/docs/free#other-limitations)
+- **SearXNG.** The Blueprint omits it. The default sources and Exa work independently of SearXNG. If you choose SearXNG, host it separately with HTTPS and JSON search enabled, then set `SEARCH_PROVIDER=searxng`, `SEARXNG_URL`, and `SEARXNG_API_TOKEN` if required. The Compose setup below is still available.
+- **Storage and uploads.** There is no server-side file upload directory. Searches use JSON input, crawled pages and PDFs are processed in memory, and CSV/TXT exports are generated on demand. Render's filesystem is ephemeral. Use Atlas for durable data and plan a separate migration if you want to carry over local SQLite results or accounts. [Render Free filesystem limits](https://render.com/docs/free#local-files-lost-on-redeploy)
+
 ## Optional container deployment
 
 `docker-compose.yml` runs MongoDB, SearXNG, the Node API, and an Nginx-served production frontend. MongoDB data is stored in the `mongo_data` named volume and the API connects to the `mongo` service. SearXNG reads `searxng/settings.yml`. Set `SEARXNG_SECRET` in `.env` before starting this deployment.

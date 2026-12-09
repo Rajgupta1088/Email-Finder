@@ -41,6 +41,17 @@ test('implicit MX is used when address records exist and explicit MX is absent',
   assert.equal(result.verification.status, 'verified');
 });
 
+test('SMTP-blocked hosting keeps DNS validation without attempting a connection', async () => {
+  const { verification } = await verifyMailbox(address, {
+    smtpAvailable: false,
+    dns: { resolveMx: async () => [{ exchange: mx, priority: 0 }] },
+    locate: () => assert.fail('Mail exchanger should not be resolved'),
+    probe: () => assert.fail('SMTP should not be attempted')
+  });
+  assert.equal(verification.status, 'unknown');
+  assert.equal(verification.domainValidated, true);
+});
+
 test('SMTP verification distinguishes acceptance, missing mailboxes, catch-all and inconclusive replies', async t => {
   const cases = [
     { name: 'accepted and control rejected', recipient: '250 2.1.5 OK', control: '550 5.1.1 mailbox not found', status: 'verified' },

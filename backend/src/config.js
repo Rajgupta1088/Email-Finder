@@ -14,8 +14,9 @@ const nonNegativeInteger = (name, fallback) => process.env[name]?.trim() === '0'
 
 export const config = {
   nodeEnv: process.env.NODE_ENV || 'development',
+  onRender: process.env.RENDER === 'true',
   port: numberFromEnv('PORT', 4002),
-  clientOrigin: process.env.CLIENT_ORIGIN || `http://localhost:${numberFromEnv('WEB_PORT', 5175)}`,
+  clientOrigin: process.env.CLIENT_ORIGIN || process.env.RENDER_EXTERNAL_URL || `http://localhost:${numberFromEnv('WEB_PORT', 5175)}`,
   mongoUri: process.env.MONGODB_URI || process.env.MONGO_URI || '',
   databaseFile: process.env.DATABASE_FILE === ':memory:' ? ':memory:' : path.resolve(projectDirectory, process.env.DATABASE_FILE || '.data/email-finder.sqlite'),
   searchProvider: process.env.SEARCH_PROVIDER || 'wikidata',

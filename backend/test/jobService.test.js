@@ -80,6 +80,30 @@ test('exhausting the sources preserves 14 saved emails as a partial result', asy
   assert.equal(result.uniqueEmailsFound, 14);
 });
 
+test('shutdown cancels standard search work and preserves it for startup recovery', async t => {
+  const store = createSqliteStore(DatabaseSync, ':memory:');
+  t.after(() => store.close());
+  const job = store.createJob(input);
+  const controller = new AbortController();
+  async function* findBatches() {
+    yield [{ url: firstSite }];
+    yield [{ url: 'https://two.test/' }];
+  }
+  await processSearchJob(job._id, {
+    store, findBatches, interrupt: controller.signal,
+    crawl: async (url, { signal }) => {
+      if (url === firstSite) return { emails: addresses(url, 1, 'saved'), failed: false };
+      controller.abort();
+      signal.throwIfAborted();
+    }
+  });
+  assert.equal(store.getJob(job._id).status, 'extracting');
+  assert.deepEqual(store.exportEmails({ searchJobId: job._id }), ['saved0@business.test']);
+  const recovered = [];
+  await recoverSearchJobs({ store, queue: (id, options) => recovered.push([id, options]) });
+  assert.deepEqual(recovered, [[job._id, { resume: true }]]);
+});
+
 test('resuming a job counts previously saved results toward the target', async t => {
   const store = createSqliteStore(DatabaseSync, ':memory:');
   t.after(() => store.close());

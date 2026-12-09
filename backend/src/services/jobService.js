@@ -17,17 +17,20 @@ import { processBulkSearch } from './bulkSearchService.js';
 const activeSearches = new Set();
 const pendingSearches = [];
 const runningControllers = new Map();
-let runningSearches = 0;
+const runningWork = new Set();
+const cooldowns = new Map();
+let acceptingSearches = !config.onRender;
 
 export async function processSearchJob(jobId, {
   store = getStore(), findBatches = searchWebsiteBatches, crawl = crawlWebsite, resume = false,
   verify = verifyStoredEmails, settings = config, interrupt
 } = {}) {
   const job = await store.getJob(jobId);
-  if (!job || (resume && !activeJobStatuses.includes(job.status) && !job.resumeRequestedAt)) return;
+  if (interrupt?.aborted || !job || (resume && !activeJobStatuses.includes(job.status) && !job.resumeRequestedAt)) return;
   if (job.bulk) return processBulkSearch(job, { store, findBatches, crawl, verify, settings, interrupt });
   const startedAt = Date.now();
-  const signal = AbortSignal.timeout(settings.jobMaxRuntimeMs);
+  const timeout = AbortSignal.timeout(settings.jobMaxRuntimeMs);
+  const signal = interrupt ? AbortSignal.any([timeout, interrupt]) : timeout;
   const verificationRequired = job.verificationRequired === true;
   const verifiedTarget = verificationRequired && job.targetBasis !== 'published';
   const businessResearch = job.mode === 'category' && job.webResearch === true;
@@ -92,7 +95,7 @@ export async function processSearchJob(jobId, {
       } },
       ...changes
     });
-    const write = progressWrite.then(() => store.updateJob(jobId, update));
+    const write = progressWrite.then(() => interrupt?.aborted ? undefined : store.updateJob(jobId, update));
     progressWrite = write.catch(() => {});
     return write;
   }
@@ -247,7 +250,7 @@ export async function processSearchJob(jobId, {
       if (backgroundVerification) queueVerification(unchecked);
       else await verifyCandidates(unchecked);
     }
-    const batches = shouldStopDiscovery() ? [] : findBatches(job, formula, { event, signal, settings, targetReached, previousLocations });
+    const batches = signal.aborted || shouldStopDiscovery() ? [] : findBatches(job, formula, { event, signal, settings, targetReached, previousLocations });
     for await (const candidates of batches) {
       if (signal.aborted) break;
       const websites = [];
@@ -335,6 +338,7 @@ export async function processSearchJob(jobId, {
       await flush();
     }
     await finishVerification();
+    if (interrupt?.aborted) return;
     if (await queueNextRound()) return true;
     if (targetReached()) {
       status = 'completed';
@@ -365,6 +369,7 @@ export async function processSearchJob(jobId, {
     await flush({ completedAt: new Date(), error: providerUnavailable?.message ?? null, errorCode: providerUnavailable?.code ?? null });
   } catch (error) {
     await verificationWork;
+    if (interrupt?.aborted) return;
     const budgetEnded = error.code === 'SEARCH_BUDGET' || signal.aborted;
     if (budgetEnded && await queueNextRound()) return true;
     if (!budgetEnded) logger.error({ code: error.code, message: error.message, jobId: String(jobId) }, 'Search job failed');
@@ -381,18 +386,34 @@ export async function processSearchJob(jobId, {
 
 export function queueSearchJob(jobId, { resume = false, notBefore = 0 } = {}) {
   const id = String(jobId);
-  if (activeSearches.has(id)) return;
+  if (!acceptingSearches || activeSearches.has(id)) return;
   activeSearches.add(id);
   const delay = notBefore - Date.now();
   if (delay > 0) {
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      cooldowns.delete(id);
       activeSearches.delete(id);
       queueSearchJob(jobId, { resume, notBefore });
     }, Math.min(delay, 2_147_483_647)).unref();
+    cooldowns.set(id, timer);
     return;
   }
   pendingSearches.push({ jobId, resume });
   runQueuedSearches();
+}
+
+export function startSearchQueue() {
+  acceptingSearches = true;
+}
+
+export async function stopSearchQueue() {
+  acceptingSearches = false;
+  pendingSearches.length = 0;
+  for (const timer of cooldowns.values()) clearTimeout(timer);
+  cooldowns.clear();
+  for (const controller of runningControllers.values()) controller.abort();
+  await Promise.all(runningWork);
+  activeSearches.clear();
 }
 
 export async function recoverSearchJobs({ store = getStore(), queue = queueSearchJob } = {}) {
@@ -411,26 +432,26 @@ export function resumeBulkSearch(job) {
 }
 
 function runQueuedSearches() {
-  while (pendingSearches.length && runningSearches < config.jobConcurrency) {
+  while (acceptingSearches && pendingSearches.length && runningControllers.size < config.jobConcurrency) {
     const { jobId, resume } = pendingSearches.shift();
     const id = String(jobId);
     const controller = new AbortController();
     runningControllers.set(id, controller);
-    runningSearches += 1;
-    setImmediate(async () => {
+    const work = new Promise(resolve => setImmediate(resolve)).then(async () => {
       let continueSearch;
       try {
-        continueSearch = await processSearchJob(jobId, { resume, interrupt: controller.signal });
+        if (!controller.signal.aborted) continueSearch = await processSearchJob(jobId, { resume, interrupt: controller.signal });
       } catch (error) {
-        logger.error({ err: error, jobId: String(jobId) }, 'Unhandled background search error');
+        if (!controller.signal.aborted) logger.error({ err: error, jobId: String(jobId) }, 'Unhandled background search error');
       } finally {
         activeSearches.delete(id);
         runningControllers.delete(id);
-        runningSearches -= 1;
+        runningWork.delete(work);
         if (controller.signal.aborted || continueSearch) queueSearchJob(jobId, { resume: true, notBefore: continueSearch?.notBefore });
         runQueuedSearches();
       }
     });
+    runningWork.add(work);
   }
 }
 

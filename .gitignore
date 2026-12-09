@@ -3,6 +3,8 @@ node_modules/
 frontend/dist/
 backend/coverage/
 .env
+.env.*
+!.env.example
 .data/
 .DS_Store
 npm-debug.log*

@@ -11,7 +11,7 @@ import { config } from '../config.js';
 const derive = promisify(scrypt);
 const cookie = 'finder_session';
 const lifetime = 12 * 60 * 60 * 1000;
-const cookieOptions = { httpOnly: true, sameSite: 'lax', secure: process.env.AUTH_SECURE_COOKIE === 'true', path: '/api' };
+const cookieOptions = { httpOnly: true, sameSite: 'lax', secure: config.onRender || process.env.AUTH_SECURE_COOKIE === 'true', path: '/api' };
 const digest = value => createHash('sha256').update(value).digest('hex');
 const token = req => /(?:^|;\s*)finder_session=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie || '')?.[1];
 const passwordHash = async (password, salt = randomBytes(16).toString('hex')) =>
@@ -35,9 +35,10 @@ const defaultAdminEmail = 'admin@emailmarketing.test';
 let authStore;
 export async function initializeAuth() {
   const collection = mongoose.connection.readyState === 1 ? mongoose.connection.collection('finder_users') : null;
+  if (config.onRender && !collection) throw new Error('MongoDB is required for Render authentication.');
   const sessions = collection && mongoose.connection.collection('finder_sessions');
   const memory = config.databaseFile === ':memory:';
-  const folder = memory ? null : dirname(config.databaseFile);
+  const folder = memory || config.onRender ? null : dirname(config.databaseFile);
   if (folder) await mkdir(folder, { recursive: true });
   const database = collection ? null : new DatabaseSync(memory ? ':memory:' : join(folder, 'finder-auth.sqlite'));
   if (database) {
@@ -95,6 +96,7 @@ export async function initializeAuth() {
     }
   } else if (!admin) {
     let password = process.env.SUPER_ADMIN_PASSWORD;
+    if (config.onRender && !password) throw new Error('Set SUPER_ADMIN_PASSWORD before first startup on Render.');
     if (!password && folder) {
       const path = join(folder,'super-admin-credentials.txt');
       try { await writeFile(path, randomBytes(24).toString('base64url') + '\n', { flag: 'wx', mode: 0o600 }); }

@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: email-finder
+    runtime: node
+    plan: free
+    branch: development
+    autoDeployTrigger: "off"
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: exec node backend/src/server.js
+    healthCheckPath: /
+    envVars:
+      - key: NODE_VERSION
+        value: "24.x"
+      - key: NODE_ENV
+        value: production
+      - key: SKIP_INSTALL_DEPS
+        value: "true"
+      - key: MONGODB_URI
+        sync: false
+      - key: SUPER_ADMIN_EMAIL
+        sync: false
+      - key: SUPER_ADMIN_PASSWORD
+        sync: false
+      - key: SEARCH_PROVIDER
+        value: wikidata
+      - key: JOB_CONCURRENCY
+        value: "1"
+      - key: BULK_SEARCH_WORKERS
+        value: "3"
