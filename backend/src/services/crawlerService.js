@@ -1,4 +1,4 @@
-﻿import * as cheerio from 'cheerio';
+import * as cheerio from 'cheerio';
 import robotsParser from 'robots-parser';
 import { Worker } from 'node:worker_threads';
 import { config } from '../config.js';
@@ -185,7 +185,7 @@ export function relevantBusinessEmail(email, sourceUrl, { explicitDomain = false
 }
 
 export async function crawlWebsite(rawUrl, { fetchPage = fetchPublicPage, reservePage = () => true, allowUrl = () => true, signal,
-  acceptContact = () => true, singlePage = false, visitedPage = () => false, preferredPaths = [], businessResearch = false } = {}) {
+  acceptContact = () => true, onPageContacts, singlePage = false, visitedPage = () => false, preferredPaths = [], businessResearch = false } = {}) {
   const source = new URL(rawUrl);
   source.hash = '';
   const discovered = new Map();
@@ -204,6 +204,7 @@ export async function crawlWebsite(rawUrl, { fetchPage = fetchPublicPage, reserv
     if (!reservePage(url)) break;
     visited.add(url);
     attempts += 1;
+    const pageContacts = onPageContacts ? [] : undefined;
     try {
       const response = await fetchPage(url, { binary: true, signal, allowUrl, allowRedirectRequest: reservePage });
       if (!response) continue;
@@ -259,10 +260,14 @@ export async function crawlWebsite(rawUrl, { fetchPage = fetchPublicPage, reserv
       extracted += occurrences.length;
       duplicates += occurrences.length - addresses.length;
       for (const email of addresses) {
-        if (!acceptContact({ email, sourceUrl: pageUrl }, page, links.has(email))) continue;
+        const contact = { email, sourceUrl: pageUrl };
+        if (!acceptContact(contact, page, links.has(email))) continue;
         const key = `${email}\0${pageUrl}`;
         if (discovered.has(key)) duplicates += 1;
-        else discovered.set(key, { email, sourceUrl: pageUrl });
+        else {
+          discovered.set(key, contact);
+          pageContacts?.push(contact);
+        }
       }
       candidates = [...new Set([...preferred, ...linked, ...candidates])].filter(candidate => !visited.has(candidate));
     } catch (error) {
@@ -273,6 +278,7 @@ export async function crawlWebsite(rawUrl, { fetchPage = fetchPublicPage, reserv
         break;
       }
     }
+    if (pageContacts?.length) await onPageContacts(pageContacts);
   }
   return { emails: [...discovered.values()], failed: failures > 0, failures, attempts, extracted, duplicates };
 }

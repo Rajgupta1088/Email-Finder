@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout } from 'node:timers/promises';
 import { config } from '../src/config.js';
 import { bulkSearchPlan } from '../src/services/bulkSearchPlan.js';
+import { crawlWebsite } from '../src/services/crawlerService.js';
 import { processSearchJob, recoverSearchJobs } from '../src/services/jobService.js';
 import { searchWebsiteBatches } from '../src/services/searchService.js';
 import { SearchProviderError } from '../src/services/searchProviders.js';
@@ -59,7 +60,7 @@ test('a 20,000-email job uses 200 batches, crawls in parallel, and caps globally
   assert.match(emails[0].sourceUrl, /\/contact$/);
 });
 
-test('reopening SQLite preserves bulk memberships and crawl checkpoints for continuation', async () => {
+test('startup resumes a partial bulk job from its saved contacts and crawl checkpoints', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'finder-bulk-'));
   const file = join(directory, 'test.sqlite');
   let store = createSqliteStore(DatabaseSync, file);
@@ -83,9 +84,12 @@ test('reopening SQLite preserves bulk memberships and crawl checkpoints for cont
     assert.deepEqual(store.exportEmails({ searchJobId: job._id }), ['info@first.test']);
     store.close();
     store = createSqliteStore(DatabaseSync, file);
-    assert.equal(store.requeuePartialJob(job._id), true);
+    const recovered = new Map();
+    await recoverSearchJobs({ store, queue: (id, options) => recovered.set(id, options) });
+    assert.deepEqual([...recovered], [[job._id, { resume: true }]]);
+    assert.equal(store.getJob(job._id).status, 'queued');
     await processSearchJob(job._id, {
-      store, settings, verify, resume: true,
+      store, settings, verify, ...recovered.get(job._id),
       findBatches: async function* () { yield [{ url: first }, { url: second }]; },
       crawl: async url => {
         assert.equal(url, second);
@@ -103,6 +107,93 @@ test('reopening SQLite preserves bulk memberships and crawl checkpoints for cont
     rmSync(file);
     rmdirSync(directory);
   }
+});
+
+test('the last bulk batch uses parallel crawls and saves only the remaining emails', { timeout: 3000 }, async t => {
+  const store = createSqliteStore(DatabaseSync, ':memory:');
+  t.after(() => store.close());
+  const job = store.createJob(furniture);
+  for (let index = 0; index < 998; index += 1) {
+    const email = `team${index}@saved.test`;
+    const batch = index === 997 ? 10 : Math.floor(index / 100);
+    store.saveBulkEmail({ ...contact(email, 'https://saved.test/'), normalizedEmail: email, emailType: 'business' }, job._id, batch);
+  }
+
+  const saveBulkEmail = store.saveBulkEmail;
+  let writes = 0;
+  let peakWrites = 0;
+  t.mock.method(store, 'saveBulkEmail', async (...args) => {
+    peakWrites = Math.max(peakWrites, ++writes);
+    try {
+      await setTimeout(1);
+      return saveBulkEmail(...args);
+    } finally {
+      writes -= 1;
+    }
+  });
+
+  const crawlersReady = Promise.withResolvers();
+  let crawls = 0;
+  await processSearchJob(job._id, {
+    store, settings: fakeProvider, resume: true,
+    findBatches: async function* () { yield [{ url: 'https://first.test/' }, { url: 'https://second.test/' }]; },
+    crawl: async url => {
+      if (++crawls === 2) crawlersReady.resolve();
+      await crawlersReady.promise;
+      const host = new URL(url).hostname;
+      return { emails: Array.from({ length: 5 }, (_, index) => contact(`team${index}@${host}`, url)) };
+    }
+  });
+  assert.equal(peakWrites, 3);
+  assert.equal(store.getJob(job._id).status, 'completed');
+  assert.equal(store.exportEmails({ searchJobId: job._id }).length, 1001);
+});
+
+test('bulk search saves contacts before fetching the next page and stops fetching at the target', async t => {
+  const store = createSqliteStore(DatabaseSync, ':memory:');
+  t.after(() => store.close());
+  const job = store.createJob(furniture);
+  for (let index = 0; index < 999; index += 1) {
+    const email = `team${index}@saved.test`;
+    store.saveBulkEmail({ ...contact(email, 'https://saved.test/'), normalizedEmail: email, emailType: 'business' },
+      job._id, Math.floor(index / 100));
+  }
+
+  const firstPage = 'https://quick-business.test/contact';
+  const secondPage = 'https://quick-business.test/work-with-us';
+  const pages = new Map([
+    [firstPage, '<a href="mailto:info@quick-business.test">Contact</a><a href="/work-with-us">Sales enquiries</a>'],
+    [secondPage, '<a href="mailto:sales@quick-business.test">Sales</a>']
+  ]);
+  const interrupt = new AbortController();
+  const requests = [];
+  const contactsAtFollowUp = [];
+  const options = {
+    store, settings: fakeProvider,
+    findBatches: async function* () { yield [{ url: firstPage }]; },
+    crawl: (url, settings) => crawlWebsite(url, { ...settings, async fetchPage(page) {
+      requests.push(page);
+      if (page === secondPage) {
+        contactsAtFollowUp.push(store.exportEmails({ searchJobId: job._id }).length);
+        if (!interrupt.signal.aborted) {
+          interrupt.abort();
+          return null;
+        }
+      }
+      return { data: pages.get(page) || '', headers: { 'content-type': 'text/html' } };
+    } })
+  };
+
+  await processSearchJob(job._id, { ...options, interrupt: interrupt.signal });
+  assert.deepEqual(store.getBulkCheckpoints(job._id), []);
+  await processSearchJob(job._id, { ...options, resume: true });
+
+  assert.deepEqual(requests, [firstPage, secondPage, firstPage, secondPage]);
+  assert.deepEqual(contactsAtFollowUp, [1000, 1000]);
+  assert.equal(store.getJob(job._id).status, 'completed');
+  const saved = store.exportEmails({ searchJobId: job._id });
+  assert.equal(saved.length, 1001);
+  assert.ok(saved.includes('info@quick-business.test') && saved.includes('sales@quick-business.test'));
 });
 
 test('a rate-limited bulk job keeps its results and recovers its scheduled retry', async t => {
@@ -176,27 +267,86 @@ test('manual resume skips the completed query and the interrupted query', async 
   assert.equal(new Set(queries).size, 3);
 });
 
-test('resume crawls a cached result page and fetches the next page without requesting the cached page again', async t => {
+test('bulk discovery fetches ahead of the crawl without advancing the saved page early', async t => {
+  for (const interrupted of [false, true]) {
+    await t.test(interrupted ? 'restart recrawls the cached page' : 'the next page is fetched only once', { timeout: 3000 }, async sub => {
+      const store = createSqliteStore(DatabaseSync, ':memory:');
+      sub.after(() => store.close());
+      const job = store.createJob(furniture);
+      const stop = new AbortController();
+      const nextPageReady = Promise.withResolvers();
+      const pages = [];
+      const crawled = [];
+      async function* findBatches(input, formula, options) {
+        for await (const websites of searchWebsiteBatches(input, formula, {
+          ...options, schedule: new Map(), request: async (_url, { params }) => {
+            pages.push(params.pageno);
+            return { data: { results: [{ url: `https://company-${params.pageno}.test/contact` }] } };
+          }
+        })) {
+          if (websites[0].url === 'https://company-2.test/contact') {
+            nextPageReady.resolve(store.getBulkQueryProgress(job._id)[0].queryProgress);
+          }
+          yield websites;
+        }
+      }
+      const options = {
+        store, settings: { ...fakeProvider, searchMaxQueries: 1, searchMaxPagesPerQuery: 2 }, findBatches,
+        crawl: async url => {
+          const host = new URL(url).hostname;
+          if (crawled.push(host) === 1) {
+            const saved = await nextPageReady.promise;
+            assert.equal(saved.index, 0);
+            assert.equal(saved.page.websites[0].url, url);
+            if (interrupted) {
+              stop.abort();
+              return { attempts: 0, emails: [] };
+            }
+          }
+          return { attempts: 1, emails: [contact(`info@${host}`, url)] };
+        }
+      };
+
+      await processSearchJob(job._id, { ...options, interrupt: stop.signal });
+      assert.deepEqual(pages, [1, 2]);
+      if (interrupted) {
+        assert.equal(store.getBulkQueryProgress(job._id)[0].queryProgress.index, 0);
+        assert.equal(store.requestBulkResume(store.getJob(job._id), 'Resume requested'), true);
+        await processSearchJob(job._id, { ...options, resume: true });
+        assert.deepEqual(pages, [1, 2, 2]);
+      }
+      assert.deepEqual(crawled, interrupted ? ['company-1.test', 'company-1.test', 'company-2.test'] : ['company-1.test', 'company-2.test']);
+      assert.equal(store.getJob(job._id).uniqueEmailsFound, 2);
+    });
+  }
+});
+
+test('bulk search cancels an in-flight provider request when the crawl reaches its target', { timeout: 3000 }, async t => {
   const store = createSqliteStore(DatabaseSync, ':memory:');
   t.after(() => store.close());
-  const job = store.createJob(furniture);
-  const stop = new AbortController();
-  const pages = [];
-  const findBatches = (input, formula, options) => searchWebsiteBatches(input, formula, { ...options, schedule: new Map(),
-    request: async (_url, { params }) => {
-      pages.push(params.pageno);
-      return { data: { results: [{ url: `https://company-${params.pageno}.test/contact` }] } };
-    } });
-  const options = { store, settings: { ...fakeProvider, searchMaxQueries: 1, searchMaxPagesPerQuery: 2 }, findBatches };
-  await processSearchJob(job._id, { ...options, interrupt: stop.signal,
-    crawl: async () => {
-      stop.abort();
-      return { attempts: 0, emails: [] };
-    } });
-  assert.deepEqual(pages, [1]);
-  assert.equal(store.requestBulkResume(store.getJob(job._id), 'Resume requested'), true);
-  await processSearchJob(job._id, { ...options, resume: true,
-    crawl: async url => ({ attempts: 1, emails: [contact(`info@${new URL(url).hostname}`, url)] }) });
-  assert.deepEqual(pages, [1, 2]);
+  const job = store.createJob({ ...furniture, targetEmails: 2, bulk: { ...furniture.bulk, planned: 1, queued: 1 } });
+  const prefetchedRequest = Promise.withResolvers();
+  const crawled = [];
+  await processSearchJob(job._id, {
+    store, settings: { ...fakeProvider, searchMaxQueries: 1, searchMaxPagesPerQuery: 2 },
+    findBatches: (input, formula, options) => searchWebsiteBatches(input, formula, {
+      ...options, schedule: new Map(),
+      request: async (_url, { params, signal }) => {
+        if (params.pageno === 1) return { data: { results: [{ url: 'https://first.test/contact' }] } };
+        return new Promise((_, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          prefetchedRequest.resolve(signal);
+        });
+      }
+    }),
+    crawl: async url => {
+      crawled.push(url);
+      await prefetchedRequest.promise;
+      return { emails: ['info@first.test', 'sales@first.test'].map(email => contact(email, url)) };
+    }
+  });
+  assert.equal((await prefetchedRequest.promise).aborted, true);
+  assert.deepEqual(crawled, ['https://first.test/contact']);
+  assert.equal(store.getJob(job._id).status, 'completed');
   assert.equal(store.getJob(job._id).uniqueEmailsFound, 2);
 });

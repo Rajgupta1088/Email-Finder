@@ -32,6 +32,7 @@ const discoverInWorker = limitConcurrency(Math.min(4, Math.max(1,
 const retryableProviderErrors = new Set(['PROVIDER_RATE_LIMIT', 'PROVIDER_NETWORK']);
 const providerRetryLimit = 3;
 const firstRetryDelayMs = 60_000;
+const concurrentContactWrites = 8;
 
 function locationsFor(job) {
   const locations = planSearchLocations(job, job.expandLocations ? Number.MAX_SAFE_INTEGER : 1);
@@ -189,24 +190,31 @@ export async function processBulkSearch(job, { store, findBatches, crawl, verify
 
   function saveContacts(worker, results, location) {
     const write = contactWrite.then(async () => {
-      for (const result of results) {
-        if (searchSignal.aborted) break;
-        const record = buildEmailRecord(result, job, location);
-        const address = record.normalizedEmail;
-        if (seen.has(address)) {
-          execution.duplicatesRemoved += 1;
-          continue;
-        }
+      let next = 0;
+      while (next < results.length && !searchSignal.aborted) {
         const index = assignBatch(worker);
         if (index < 0) break;
-        if (await store.saveBulkEmail(record, jobId, index)) {
-          batches[index].count += 1;
-          found += 1;
-          unverified.push(address);
-        } else execution.duplicatesRemoved += 1;
-        seen.add(address);
+        const batch = batches[index];
+        const limit = Math.min(concurrentContactWrites, batch.target - batch.count);
+        const contacts = new Map();
+        while (contacts.size < limit && next < results.length) {
+          const record = buildEmailRecord(results[next++], job, location);
+          const address = record.normalizedEmail;
+          if (seen.has(address) || contacts.has(address)) execution.duplicatesRemoved += 1;
+          else contacts.set(address, record);
+        }
+        // Reserve only as many writes as this batch can still accept.
+        await runWithConcurrency([...contacts.values()], limit, async record => {
+          if (searchSignal.aborted) return;
+          if (await store.saveBulkEmail(record, jobId, index)) {
+            batch.count += 1;
+            found += 1;
+            unverified.push(record.normalizedEmail);
+          } else execution.duplicatesRemoved += 1;
+          seen.add(record.normalizedEmail);
+        });
         if (reachedTarget()) stop.abort();
-        else if (worker.batch === index && batches[index].count === batches[index].target) assignBatch(worker);
+        else if (worker.batch === index && batch.count === batch.target) assignBatch(worker);
       }
     });
     contactWrite = write.catch(() => {});
@@ -216,6 +224,8 @@ export async function processBulkSearch(job, { store, findBatches, crawl, verify
   async function searchLocation(workers, { location, key }) {
     const deadline = AbortSignal.timeout(settings.jobMaxRuntimeMs);
     const signal = AbortSignal.any([searchSignal, deadline]);
+    const discoveryStop = new AbortController();
+    const discoverySignal = AbortSignal.any([signal, discoveryStop.signal]);
     let sites = 0;
     let pages = 0;
     let providerFailed = false;
@@ -246,15 +256,39 @@ export async function processBulkSearch(job, { store, findBatches, crawl, verify
     const queryKey = (provider, item) => 'query:' + createHash('sha256').update(JSON.stringify([
       key, item.directory ? 'directory' : provider, item.source, item.providerQuery, item.directUrl
     ])).digest('hex');
+    let pendingCheckpoints;
     const checkpointQuery = {
-      get: (provider, item) => queryProgress.get(queryKey(provider, item)),
-      save: (provider, item, progress) => saveQuery(queryKey(provider, item), progress)
+      get(provider, item) {
+        const key = queryKey(provider, item);
+        return pendingCheckpoints?.get(key) ?? queryProgress.get(key);
+      },
+      save(provider, item, progress) {
+        const key = queryKey(provider, item);
+        if (pendingCheckpoints) pendingCheckpoints.set(key, progress);
+        else return saveQuery(key, progress);
+      }
     };
-    const iterator = findBatches(input, null, { event, signal, settings: locationSettings, targetReached: reachedTarget, checkpointQuery })[Symbol.asyncIterator]();
+    const iterator = findBatches(input, null, {
+      event, signal: discoverySignal, settings: locationSettings, targetReached: reachedTarget, checkpointQuery
+    })[Symbol.asyncIterator]();
     const withinBudget = () => sites < settings.searchMaxResults && pages < settings.searchMaxCrawlPages;
     const matches = (result, page) => publicUrl(result.sourceUrl) && isAllowedEmail(result.email) &&
       isEmailTypeAllowed(result.email, job.emailType || 'business') &&
       matchesFormulaAddress(result.email, null, { sourceUrl: result.sourceUrl, page, emailDomains: job.emailDomains });
+
+    function discoverNextBatch() {
+      return discoverInWorker(async () => {
+        if (discoverySignal.aborted) return { done: true };
+        try {
+          return await iterator.next();
+        } catch (error) {
+          if (discoverySignal.aborted || error.code === 'SEARCH_BUDGET') return { done: true };
+          if (!(error instanceof SearchProviderError)) throw error;
+          rememberIssue(error);
+          return { done: true };
+        }
+      });
+    }
 
     async function crawlSite(worker, candidate) {
       const host = new URL(candidate.url).hostname.replace(/^www\./, '').replace(/\.$/, '');
@@ -262,6 +296,8 @@ export async function processBulkSearch(job, { store, findBatches, crawl, verify
       if (checkpoints.has(siteKey) || seenSites.has(siteKey)) return;
       seenSites.add(siteKey);
       sites += 1;
+      let reportedContacts = false;
+      const saveCrawlContacts = contacts => saveContacts(worker, contacts.filter(entry => matches(entry)), candidate.location || location);
       try {
         const result = await crawlInWorker(() => {
           if (signal.aborted) return;
@@ -274,13 +310,19 @@ export async function processBulkSearch(job, { store, findBatches, crawl, verify
               return true;
             },
             acceptContact: (entry, page, publishedLink) => matches(entry, page) && relevantBusinessEmail(entry.email,
-              entry.sourceUrl, { page, publishedLink, official: candidate.official, explicitDomain: Boolean(job.emailDomains?.length) })
+              entry.sourceUrl, { page, publishedLink, official: candidate.official, explicitDomain: Boolean(job.emailDomains?.length) }),
+            onPageContacts: async contacts => {
+              reportedContacts = true;
+              await saveCrawlContacts(contacts);
+              startVerification();
+              await updateProgress();
+            }
           });
         });
         if (!result) return;
         execution.duplicatesRemoved += result.duplicates || 0;
         execution.failedRequests += result.failures ?? Number(Boolean(result.failed));
-        await saveContacts(worker, result.emails.filter(entry => matches(entry)), candidate.location || location);
+        if (!reportedContacts) await saveCrawlContacts(result.emails);
         if (!signal.aborted || (reachedTarget() && result.attempts !== 0)) {
           await store.saveBulkCheckpoint(jobId, siteKey);
           checkpoints.add(siteKey);
@@ -297,21 +339,25 @@ export async function processBulkSearch(job, { store, findBatches, crawl, verify
       }
     }
 
+    let prefetchedBatch;
     try {
       while (!signal.aborted && withinBudget()) {
-        const chunk = await discoverInWorker(async () => {
-          if (signal.aborted) return { done: true };
-          try {
-            return await iterator.next();
-          } catch (error) {
-            if (signal.aborted || error.code === 'SEARCH_BUDGET') return { done: true };
-            if (!(error instanceof SearchProviderError)) throw error;
-            rememberIssue(error);
-            return { done: true };
-          }
-        });
-        if (chunk.done) break;
+        const chunk = await (prefetchedBatch ?? discoverNextBatch());
+        if (signal.aborted) break;
+        if (prefetchedBatch) {
+          prefetchedBatch = undefined;
+          // The previous batch has finished crawling, so its query can now advance.
+          for (const [key, progress] of pendingCheckpoints) await saveQuery(key, progress);
+          pendingCheckpoints = undefined;
+          if (chunk.error) throw chunk.error;
+        }
+        if (chunk.done || signal.aborted) break;
         const candidates = companyWebsiteCandidates(chunk.value);
+        const remaining = Math.min(job.targetEmails - found, settings.searchMaxResults - sites, settings.searchMaxCrawlPages - pages);
+        if (candidates.length && candidates.length < remaining) {
+          pendingCheckpoints = new Map();
+          prefetchedBatch = discoverNextBatch().catch(error => ({ error }));
+        }
         let nextSite = 0;
         await runWithConcurrency(workers.slice(0, candidates.length), workers.length, async worker => {
           while (nextSite < candidates.length && !signal.aborted && withinBudget()) {
@@ -320,6 +366,7 @@ export async function processBulkSearch(job, { store, findBatches, crawl, verify
         });
       }
     } finally {
+      discoveryStop.abort();
       await iterator.return?.();
     }
     if (!signal.aborted && !providerFailed) {
@@ -345,7 +392,7 @@ export async function processBulkSearch(job, { store, findBatches, crawl, verify
     }
   }
 
-  const laneCount = Math.min(settings.bulkSearchWorkers, batches.filter(batch => batch.count < batch.target).length);
+  const laneCount = reachedTarget() ? 0 : settings.bulkSearchWorkers;
   const groupCount = Math.min(laneCount, pendingLocations.length);
   const groups = Array.from({ length: groupCount }, () => []);
   for (let index = 0; groupCount && index < laneCount; index += 1) {

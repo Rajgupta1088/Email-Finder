@@ -109,7 +109,9 @@ test('bounded PDF text extraction keeps its original public source URL', async (
 test('a linked terms page that prohibits scraping blocks contact collection', async () => {
   const origin = 'https://terms-fixture.test';
   const visited = [];
+  const reported = [];
   const result = await crawlWebsite(origin, {
+    onPageContacts: contacts => reported.push(...contacts),
     async fetchPage(url, options) {
       visited.push(url);
       const data = url.endsWith('/terms') ?
@@ -121,6 +123,7 @@ test('a linked terms page that prohibits scraping blocks contact collection', as
   });
   assert.deepEqual(visited, [`${origin}/`, `${origin}/terms`]);
   assert.deepEqual(result.emails, []);
+  assert.deepEqual(reported, []);
 });
 
 test('resolvePublicUrl rejects local and private destinations', async () => {

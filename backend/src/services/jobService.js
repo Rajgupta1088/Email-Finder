@@ -3,7 +3,7 @@ import { config } from '../config.js';
 import { crawlWebsite, relevantBusinessEmail, runWithConcurrency } from './crawlerService.js';
 import { searchWebsiteBatches } from './searchService.js';
 import { getStore } from './store.js';
-import { activeJobStatuses } from './jobStatus.js';
+import { activeJobStatuses, canResumeSearch } from './jobStatus.js';
 import { searchLocationKey } from './searchLocations.js';
 import { logger } from '../utils/logger.js';
 import { verificationBatchSize, verificationStates, verifyStoredEmails } from './emailVerification.js';
@@ -47,9 +47,12 @@ export async function processSearchJob(jobId, {
   const pendingEmails = new Set();
   const verifiedEmails = new Set(resume && verificationRequired ? await store.exportEmails({ searchJobId: jobId, verificationStatus: 'verified' }) : []);
   const checked = new Map();
-  const previousLocations = resume ? (job.execution?.locationsSearched || []) : [];
-  const searchedLocations = new Set(previousLocations.map(searchLocationKey));
   const previousExecution = resume ? job.execution : undefined;
+  const attemptedLocations = previousExecution?.locationsSearched || [];
+  const interruptedLocation = job.status !== 'queued' && previousExecution?.activeLocation;
+  const previousLocations = continuous && interruptedLocation ?
+    attemptedLocations.filter(location => searchLocationKey(location) !== searchLocationKey(interruptedLocation)) : attemptedLocations;
+  const searchedLocations = new Set(previousLocations.map(searchLocationKey));
   const execution = {
     provider: job.mode === 'google' ? 'google' : settings.searchProvider, generatedQueries: 0, completedQueries: 0, searchResults: 0, resultPages: 0,
     uniqueWebsites: 0, websitesProcessed: 0, emailsExtracted: 0, duplicatesRemoved: 0, failedRequests: 0,
@@ -417,11 +420,18 @@ export async function stopSearchQueue() {
 }
 
 export async function recoverSearchJobs({ store = getStore(), queue = queueSearchJob } = {}) {
-  for (const id of await store.pendingJobIds()) {
-    const job = await store.getJob(id);
-    if (!job) continue;
+  for (const job of await store.getRecoveryJobs()) {
+    if (job.status === 'partial' && !job.resumeRequestedAt) {
+      if (!canResumeSearch(job) || job.errorCode === 'UNSUPPORTED_QUERY') continue;
+      const verifiedTarget = !job.bulk && job.verificationRequired === true && job.targetBasis !== 'published';
+      const count = verifiedTarget ? job.verifiedEmailsFound : job.uniqueEmailsFound;
+      if ((count ?? 0) >= job.targetEmails) continue;
+
+      const bulk = job.bulk && { ...job.bulk, running: 0, incomplete: 0, queued: job.bulk.planned - job.bulk.completed };
+      if (!await store.requeuePartialJob(job._id, bulk)) continue;
+    }
     const notBefore = job.bulk && job.execution?.providerRetryAt;
-    queue(id, { resume: true, ...(notBefore && { notBefore }) });
+    queue(job._id, { resume: true, ...(notBefore && { notBefore }) });
   }
 }
 

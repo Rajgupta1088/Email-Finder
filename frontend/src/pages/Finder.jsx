@@ -19,6 +19,8 @@ import { extractResearchText, googleResearchUrl, researchPasteLimit } from '../r
 const targets = [50, 100, 250, 500, 1000];
 const maxCategoryTarget = 20000;
 const maxWebsiteUrls = 50;
+const previewLimit = 5;
+const jobPollInterval = 750;
 const terminalStatuses = ['completed', 'partial', 'failed'];
 const countries = [
   'Australia', 'Brazil', 'Canada', 'France', 'Germany', 'India', 'Ireland', 'Italy',
@@ -38,6 +40,11 @@ export default function Finder() {
   const [chromeCapture, setChromeCapture] = useState(null);
   const [submitting, setSubmitting] = useState(false);
   const [locationOptions, setLocationOptions] = useState({ states: [], cities: [] });
+  const [resultPreview, setResultPreview] = useState(null);
+  const jobId = job?._id;
+  const savedEmails = job?.uniqueEmailsFound || 0;
+  const previewSize = Math.min(savedEmails, previewLimit);
+  const previewEmails = resultPreview?.jobId === jobId ? resultPreview?.emails : undefined;
   const active = Boolean(job && !terminalStatuses.includes(job.status));
   const categoryMode = mode === 'category';
   const formulaMode = mode === 'formula';
@@ -88,26 +95,48 @@ export default function Finder() {
 
   useEffect(() => {
     if (!active) return undefined;
-    let stopped = false;
+    const controller = new AbortController();
     let timer;
     const poll = async () => {
+      timer = undefined;
+      let interval = document.hidden ? 5000 : jobPollInterval;
       try {
-        const { data } = await api.get(`/search/${job._id}`);
-        if (stopped) return;
-        setJob(data.data.job);
+        const { data } = await api.get(`/search/${jobId}`, { signal: controller.signal });
+        if (controller.signal.aborted) return;
+        const updatedJob = data.data.job;
+        setJob(updatedJob);
         setError('');
+        if (terminalStatuses.includes(updatedJob.status)) return;
       } catch (err) {
-        if (stopped) return;
+        if (controller.signal.aborted) return;
         setError(errorMessage(err));
+        interval = 5000;
       }
-      timer = window.setTimeout(poll, 2000);
+      timer = window.setTimeout(poll, interval);
     };
-    timer = window.setTimeout(poll, 2000);
-    return () => {
-      stopped = true;
+    const refreshOnReturn = () => {
+      if (document.hidden || timer === undefined) return;
       window.clearTimeout(timer);
+      void poll();
     };
-  }, [active, job?._id]);
+    document.addEventListener('visibilitychange', refreshOnReturn);
+    void poll();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', refreshOnReturn);
+    };
+  }, [active, jobId]);
+
+  useEffect(() => {
+    if (!jobId || !previewSize) return undefined;
+    const controller = new AbortController();
+    api.get('/emails', { signal: controller.signal, params: { searchJobId: jobId, limit: previewSize } })
+      .then(({ data }) => {
+        if (!controller.signal.aborted) setResultPreview({ jobId, emails: data.data.emails });
+      }).catch(() => {});
+    return () => controller.abort();
+  }, [jobId, previewSize]);
 
   useEffect(() => {
     if (!categoryMode || !form.country.trim()) return undefined;
@@ -180,9 +209,9 @@ export default function Finder() {
   const progress = job ? Math.min(100, targetCount / job.targetEmails * 100) : 0;
   const currentLocation = job?.execution?.activeLocation || job;
   const locationLabel = currentLocation && [...new Set([currentLocation.city, currentLocation.state, currentLocation.country].filter(Boolean))].join(', ');
-  const hasResults = job && ['completed', 'partial'].includes(job.status);
-  const csvUrl = botJob && hasResults && job.uniqueEmailsFound > 0 ?
-    api.getUri({ url: '/emails/export', params: { format: 'csv', searchJobId: job._id } }) : '';
+  const hasResults = job && (savedEmails > 0 || ['completed', 'partial'].includes(job.status));
+  const csvUrl = botJob && savedEmails > 0 ?
+    api.getUri({ url: '/emails/export', params: { format: 'csv', searchJobId: jobId } }) : '';
   const continueBulkSearch = async () => {
     setSubmitting(true);
     setError('');
@@ -348,11 +377,17 @@ export default function Finder() {
               {active && <Chip label={`${bulk.running} running · ${bulk.queued} queued`} variant="outlined" />}
               {bulk.incomplete > 0 && <Chip label={`${bulk.incomplete} incomplete`} variant="outlined" />}
             </Stack>}
+            {previewEmails?.length > 0 && <Box sx={{ mt: 2 }}>
+              <Typography variant="subtitle2">Saved emails</Typography>
+              <Stack component="ul" spacing={0.5} sx={{ m: 0, mt: 0.5, p: 0, listStyle: 'none', overflowWrap: 'anywhere' }}>
+                {previewEmails.map(email => <Typography component="li" key={email._id} variant="body2">{email.email}</Typography>)}
+              </Stack>
+            </Box>}
             <ExecutionDetails execution={job.execution} />
             {job.error && <Alert severity={job.status === 'partial' ? 'warning' : 'error'} sx={{ mt: 2 }}>{job.error}</Alert>}
             {job.canResume && <Button fullWidth disabled={submitting}
               onClick={continueBulkSearch} variant="outlined" sx={{ mt: 2 }}>Resume search</Button>}
-            {hasResults && <Button onClick={() => navigate(`/history/${job._id}`)} fullWidth variant="outlined" sx={{ mt: 2.5 }}>View discovered emails</Button>}
+            {hasResults && <Button onClick={() => navigate(`/history/${jobId}`)} fullWidth variant="outlined" sx={{ mt: 2.5 }}>View discovered emails</Button>}
             {csvUrl && <Button href={csvUrl} fullWidth variant="contained" startIcon={<DownloadRoundedIcon />} sx={{ mt: 1 }}>Download found emails CSV</Button>}
             {job.status === 'failed' && <Chip label="Job failed" color="error" sx={{ mt: 2 }} />}
           </>}

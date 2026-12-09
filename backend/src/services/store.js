@@ -102,11 +102,10 @@ const mongoStore = {
     ]);
     return { jobs: jobs.map(describeSearchJob), total };
   },
-  async pendingJobIds() {
-    const jobs = await SearchJob.find({ ...visibleJobs, $or: [
-      { status: { $in: activeJobStatuses } }, { resumeRequestedAt: { $ne: null } }
-    ] }).sort({ createdAt: 1 }).select('_id').lean();
-    return jobs.map(job => job._id);
+  getRecoveryJobs() {
+    return SearchJob.find({ ...visibleJobs, $or: [
+      { status: { $in: activeJobStatuses } }, { resumeRequestedAt: { $ne: null } }, { status: 'partial', mode: 'category' }
+    ] }).sort({ createdAt: 1 }).lean();
   },
   async requeuePartialJob(id, bulk) {
     const result = await SearchJob.updateOne({ _id: id, ...visibleJobs, status: 'partial' }, { $set: {

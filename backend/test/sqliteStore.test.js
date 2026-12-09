@@ -84,6 +84,7 @@ test('category filters and exports include emails discovered by multiple searche
 });
 
 test('job results keep the area where each source website was discovered', t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
   const store = createSqliteStore(DatabaseSync, ':memory:');
   t.after(() => store.close());
   const start = { country: 'India', state: 'Uttar Pradesh', city: 'Ghaziabad' };
@@ -93,9 +94,19 @@ test('job results keep the area where each source website was discovered', t => 
   const email = { email: 'contact@company.test', normalizedEmail: 'contact@company.test', category: 'Logistics',
     emailType: 'business', sourceUrl: 'https://company.test/contact' };
   store.saveEmail({ ...email, ...start }, first._id);
+  store.saveEmail({ ...email, ...start, sourceUrl: 'https://company.test/about' }, first._id);
   store.saveEmail({ ...email, ...expanded }, second._id);
   const list = searchJobId => store.listEmails({ page: 1, limit: 10, searchJobId, forJob: true }).emails;
-  assert.deepEqual(list(first._id)[0].searchLocation, start);
+  const firstResults = list(first._id);
+  assert.equal(firstResults.length, 1);
+  assert.equal(firstResults[0].sourceUrl, email.sourceUrl);
+  assert.deepEqual(firstResults[0].searchLocation, start);
+  assert.deepEqual(store.exportEmails({ searchJobId: first._id }), [email.email]);
   assert.deepEqual(list(second._id)[0].searchLocation, expanded);
   assert.equal(store.listEmails({ page: 1, limit: 10 }).total, 1);
+
+  const latest = 'sales@company.test';
+  store.saveEmail({ ...email, email: latest, normalizedEmail: latest }, first._id);
+  const newestFirst = store.listEmails({ page: 1, limit: 10, searchJobId: first._id });
+  assert.deepEqual(newestFirst.emails.map(item => item.email), [latest, email.email]);
 });

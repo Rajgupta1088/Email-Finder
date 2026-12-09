@@ -71,13 +71,14 @@ export function createSqliteStore(DatabaseSync, file) {
       WHERE sources.email_id = emails.id AND fold_case(${jobCategory}) = ?${searchJobId ? ' AND sources.job_id = ?' : ''})`;
     const categoryWhere = searchJobId ? categoryMatch : `(fold_case(${savedCategory}) = ? OR ${categoryMatch})`;
     const categoryParams = searchJobId ? [categoryKey, searchJobId] : [categoryKey, categoryKey];
+    const jobWhere = searchJobId ? 'AND emails.id IN (SELECT email_id FROM sources WHERE job_id = ?)' : '';
     return [
       `WHERE (? = '' OR instr(address, ?) > 0) AND (? = '' OR type = ?)
-       AND (? = '' OR EXISTS (SELECT 1 FROM sources WHERE email_id = emails.id AND job_id = ?))
+       ${jobWhere}
        AND (? = '' OR CASE WHEN json_extract(document, '$.verification.provider') = ?
         THEN json_extract(document, '$.verification.status') ELSE 'unverified' END = ?)
        ${categoryKey ? `AND ${categoryWhere}` : ''}`,
-      [search, search.toLowerCase(), emailType, emailType, searchJobId, searchJobId, verificationStatus, verificationProvider, verificationStatus,
+      [search, search.toLowerCase(), emailType, emailType, ...(searchJobId ? [searchJobId] : []), verificationStatus, verificationProvider, verificationStatus,
         ...(categoryKey ? categoryParams : [])]
     ];
   }
@@ -109,11 +110,12 @@ export function createSqliteStore(DatabaseSync, file) {
       return job;
     },
     getJob: id => describeSearchJob(getJob(id)),
-    pendingJobIds() {
+    getRecoveryJobs() {
       const statuses = activeJobStatuses.map(() => '?').join(', ');
-      return db.prepare(`SELECT id FROM jobs WHERE ${visibleJobs} AND (json_extract(document, '$.status') IN (${statuses})
-        OR json_extract(document, '$.resumeRequestedAt') IS NOT NULL) ORDER BY created_at`)
-        .all(...activeJobStatuses).map(({ id }) => id);
+      return db.prepare(`SELECT document FROM jobs WHERE ${visibleJobs} AND (json_extract(document, '$.status') IN (${statuses})
+        OR json_extract(document, '$.resumeRequestedAt') IS NOT NULL
+        OR (json_extract(document, '$.status') = 'partial' AND json_extract(document, '$.mode') = 'category')) ORDER BY created_at`)
+        .all(...activeJobStatuses).map(readDocument);
     },
     requeuePartialJob(id, bulk) {
       return transaction(() => {
@@ -219,7 +221,7 @@ export function createSqliteStore(DatabaseSync, file) {
     listEmails({ page, limit, forJob = false, ...filter }) {
       const [where, params] = emailFilter(filter);
       const { total } = db.prepare(`SELECT count(*) AS total FROM emails ${where}`).get(...params);
-      const rows = db.prepare(`SELECT document FROM emails ${where} ORDER BY ${forJob ? 'address' : 'discovered_at DESC'} LIMIT ? OFFSET ?`)
+      const rows = db.prepare(`SELECT document FROM emails ${where} ORDER BY ${forJob ? 'address' : 'discovered_at DESC, rowid DESC'} LIMIT ? OFFSET ?`)
         .all(...params, limit, (page - 1) * limit).map(readDocument);
       const jobId = filter.searchJobId;
       const categoryKey = emailCategoryKey(filter.category);

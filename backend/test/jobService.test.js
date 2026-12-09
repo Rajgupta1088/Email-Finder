@@ -83,10 +83,14 @@ test('exhausting the sources preserves 14 saved emails as a partial result', asy
 test('shutdown cancels standard search work and preserves it for startup recovery', async t => {
   const store = createSqliteStore(DatabaseSync, ':memory:');
   t.after(() => store.close());
-  const job = store.createJob(input);
+  const job = store.createJob({ ...input, mode: 'category', expandLocations: true });
+  const completedLocation = { country: 'India', state: 'Maharashtra', city: 'Mumbai' };
+  const interruptedLocation = { country: 'India', state: 'Maharashtra', city: 'Pune' };
   const controller = new AbortController();
-  async function* findBatches() {
+  async function* findBatches(_job, _formula, { event }) {
+    await event({ type: 'location', location: completedLocation });
     yield [{ url: firstSite }];
+    await event({ type: 'location', location: interruptedLocation });
     yield [{ url: 'https://two.test/' }];
   }
   await processSearchJob(job._id, {
@@ -102,6 +106,42 @@ test('shutdown cancels standard search work and preserves it for startup recover
   const recovered = [];
   await recoverSearchJobs({ store, queue: (id, options) => recovered.push([id, options]) });
   assert.deepEqual(recovered, [[job._id, { resume: true }]]);
+  await processSearchJob(job._id, {
+    store, ...recovered[0][1],
+    findBatches: async function* (_job, _formula, { event, previousLocations }) {
+      assert.deepEqual(previousLocations, [completedLocation]);
+      await event({ type: 'location', location: interruptedLocation });
+      yield [{ url: 'https://two.test/' }];
+    },
+    crawl: async url => ({ emails: addresses(url, 99, 'new'), failed: false })
+  });
+  assert.equal(store.getJob(job._id).status, 'completed');
+  assert.equal(store.getJob(job._id).uniqueEmailsFound, 100);
+});
+
+test('startup requeues partial Auto Finder jobs below target with work remaining', async t => {
+  const store = createSqliteStore(DatabaseSync, ':memory:');
+  t.after(() => store.close());
+  const category = { ...input, mode: 'category', expandLocations: true };
+  const job = store.createJob(category);
+  const exhausted = store.createJob(category);
+  const reached = store.createJob(category);
+  const unsupported = store.createJob(category);
+
+  for (const [entry, changes] of [
+    [job, { uniqueEmailsFound: 14 }],
+    [exhausted, { execution: { moreLocations: false } }],
+    [reached, { uniqueEmailsFound: category.targetEmails }],
+    [unsupported, { errorCode: 'UNSUPPORTED_QUERY' }]
+  ]) {
+    store.updateJob(entry._id, { status: 'partial', phase: 'Results saved', execution: { moreLocations: true }, ...changes });
+  }
+
+  const recovered = [];
+  await recoverSearchJobs({ store, queue: (id, options) => recovered.push([id, options]) });
+  assert.deepEqual(recovered, [[job._id, { resume: true }]]);
+  assert.equal(store.getJob(job._id).status, 'queued');
+  assert.equal(store.getJob(job._id).uniqueEmailsFound, 14);
 });
 
 test('resuming a job counts previously saved results toward the target', async t => {
