@@ -6,7 +6,7 @@ import { probeWithRetries } from '../backend/src/keepalive/probe.js';
 
 const reportUrl = new URL(reportAudience);
 const parallelTargets = 5;
-const cronMinutes = ['3', '13', '23', '33', '43', '53'];
+const cronMinutes = ['7', '17', '27', '37', '47', '57'];
 
 export function dueTargets(configuration, event, schedule) {
   if (!configuration.enabled) return [];

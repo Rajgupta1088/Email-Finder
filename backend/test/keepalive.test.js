@@ -311,8 +311,8 @@ test('external runner honors cron slots, reports failures alongside successes, a
   };
   const diagnostics = [];
   let submissions = 0;
-  assert.equal(dueTargets(config, 'schedule', '13 * * * *').length, 1);
-  assert.equal(dueTargets(config, 'schedule', '33 * * * *').length, 2);
+  assert.equal(dueTargets(config, 'schedule', '17 * * * *').length, 1);
+  assert.equal(dueTargets(config, 'schedule', '37 * * * *').length, 2);
   const exit = await runKeepAlive(env, {
     check: async (url, _config, { onAttempt }) => {
       const success = url === testUrl;
