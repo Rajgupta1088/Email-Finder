@@ -52,7 +52,7 @@ const publicUrl = value => {
   return Boolean(url && ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password);
 };
 
-export async function processBulkSearch(job, { store, findBatches, crawl, verify, settings, interrupt }) {
+export async function processBulkSearch(job, { store, findBatches, crawl, verify, settings, interrupt, shouldYield }) {
   const jobId = job._id;
   const [saved, completedWork, savedQueries] = await Promise.all([
     store.getBulkContacts(jobId), store.getBulkCheckpoints(jobId), store.getBulkQueryProgress(jobId)
@@ -105,6 +105,7 @@ export async function processBulkSearch(job, { store, findBatches, crawl, verify
   let domainValidated = 0;
   let websitesProcessed = completedWork.filter(key => key.startsWith('site:')).length;
   let nextLocation = 0;
+  let yieldRequested = false;
   let providerIssue;
   let providerAvailableAt = 0;
   let workerIssue;
@@ -378,9 +379,10 @@ export async function processBulkSearch(job, { store, findBatches, crawl, verify
 
   async function runWorker(workers) {
     try {
-      while (!searchSignal.aborted && !providerIssue && nextLocation < pendingLocations.length) {
+      while (!searchSignal.aborted && !providerIssue && !yieldRequested && nextLocation < pendingLocations.length) {
         const work = pendingLocations[nextLocation++];
         await searchLocation(workers, work);
+        if (nextLocation < pendingLocations.length && shouldYield()) yieldRequested = true;
       }
     } catch (error) {
       workerIssue ||= error;
@@ -428,6 +430,10 @@ export async function processBulkSearch(job, { store, findBatches, crawl, verify
   const complete = reachedTarget();
   if (workerIssue) logger.error({ err: workerIssue, jobId: String(jobId) }, 'Bulk search worker failed');
   execution.moreLocations = !complete && execution.locationsCompleted < locations.length;
+  if (yieldRequested && execution.moreLocations && !workerIssue && !providerIssue) {
+    await publish('queued', 'Progress saved. Another search is waiting', { completedAt: null, error: null, errorCode: null });
+    return true;
+  }
   const madeProgress = found > saved.length || execution.locationsCompleted > locations.length - pendingLocations.length;
   const retryCount = (madeProgress ? 0 : previous.providerRetryCount || 0) + 1;
   if (execution.moreLocations && !workerIssue && retryableProviderErrors.has(providerIssue?.code) && retryCount <= providerRetryLimit) {

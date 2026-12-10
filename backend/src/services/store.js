@@ -102,10 +102,12 @@ const mongoStore = {
     ]);
     return { jobs: jobs.map(describeSearchJob), total };
   },
-  getRecoveryJobs() {
-    return SearchJob.find({ ...visibleJobs, $or: [
-      { status: { $in: activeJobStatuses } }, { resumeRequestedAt: { $ne: null } }, { status: 'partial', mode: 'category' }
-    ] }).sort({ createdAt: 1 }).lean();
+  getRecoveryJobs({ includePartial = true } = {}) {
+    const candidates = [{ status: { $in: activeJobStatuses } }, { resumeRequestedAt: { $ne: null } }];
+    if (includePartial) candidates.push({ status: 'partial', mode: 'category' });
+    return SearchJob.find({ ...visibleJobs, $or: candidates }).setOptions({ timeoutMS: 8_000 })
+      .select('status mode startedAt bulk execution.moreLocations execution.providerRetryAt expandLocations resumeRequestedAt errorCode verificationRequired targetBasis verifiedEmailsFound uniqueEmailsFound targetEmails')
+      .sort({ createdAt: 1 }).lean();
   },
   async requeuePartialJob(id, bulk) {
     const result = await SearchJob.updateOne({ _id: id, ...visibleJobs, status: 'partial' }, { $set: {

@@ -311,8 +311,10 @@ test('bulk discovery fetches ahead of the crawl without advancing the saved page
       assert.deepEqual(pages, [1, 2]);
       if (interrupted) {
         assert.equal(store.getBulkQueryProgress(job._id)[0].queryProgress.index, 0);
-        assert.equal(store.requestBulkResume(store.getJob(job._id), 'Resume requested'), true);
-        await processSearchJob(job._id, { ...options, resume: true });
+        const recovered = new Map();
+        await recoverSearchJobs({ store, queue: (id, resumeOptions) => recovered.set(id, resumeOptions) });
+        assert.deepEqual([...recovered], [[job._id, { resume: true }]]);
+        await processSearchJob(job._id, { ...options, ...recovered.get(job._id) });
         assert.deepEqual(pages, [1, 2, 2]);
       }
       assert.deepEqual(crawled, interrupted ? ['company-1.test', 'company-1.test', 'company-2.test'] : ['company-1.test', 'company-2.test']);

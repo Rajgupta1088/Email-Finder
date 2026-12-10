@@ -3,7 +3,7 @@ import { disconnectAuth, initializeAuth } from './services/auth.js';
 import { config } from './config.js';
 import { logger } from './utils/logger.js';
 import { drainEmailVerification } from './services/emailVerification.js';
-import { recoverSearchJobs, startSearchQueue, stopSearchQueue } from './services/jobService.js';
+import { startSearchQueue, stopSearchQueue } from './services/jobService.js';
 import { startRenderWorker } from './services/renderWorker.js';
 import { connectDatabase, databaseType, disconnectDatabase, getStore } from './services/store.js';
 import { stopKeepAlive } from './keepalive/routes.js';
@@ -24,9 +24,6 @@ try {
     await seedRenderTarget(getStore().keepAlive, process.env.RENDER_EXTERNAL_URL);
   }
   logger.info({ databaseType }, 'Database connected');
-  if (!config.onRender) {
-    await recoverSearchJobs().catch(err => logger.warn({ err }, 'Could not recover unfinished searches'));
-  }
 } catch (error) {
   if (config.onRender) {
     logger.error({ stage: startupStage, name: error.name, code: error.code }, 'Render startup failed. Check MongoDB access and initial admin configuration.');
@@ -45,16 +42,16 @@ const workerError = error => {
 };
 const server = app.listen(config.port, '0.0.0.0', () => {
   logger.info({ host: '0.0.0.0', port: config.port }, 'API listening');
-  if (config.onRender && !shuttingDown) {
+  if (shuttingDown) return;
+  if (config.onRender) {
     releaseWorker = startRenderWorker({
       start() {
         if (shuttingDown) return;
         startSearchQueue();
-        void recoverSearchJobs().catch(workerError);
       },
       onError: workerError
     });
-  }
+  } else startSearchQueue();
 });
 
 async function shutdown(signal, exitCode = 0) {

@@ -1,4 +1,5 @@
 ﻿import mongoose from 'mongoose';
+import { setTimeout as delay } from 'node:timers/promises';
 import { config } from '../config.js';
 import { crawlWebsite, relevantBusinessEmail, runWithConcurrency } from './crawlerService.js';
 import { searchWebsiteBatches } from './searchService.js';
@@ -20,14 +21,15 @@ const runningControllers = new Map();
 const runningWork = new Set();
 const cooldowns = new Map();
 let acceptingSearches = !config.onRender;
+let searchRecovery;
 
 export async function processSearchJob(jobId, {
   store = getStore(), findBatches = searchWebsiteBatches, crawl = crawlWebsite, resume = false,
-  verify = verifyStoredEmails, settings = config, interrupt
+  verify = verifyStoredEmails, settings = config, interrupt, shouldYield = () => false
 } = {}) {
   const job = await store.getJob(jobId);
   if (interrupt?.aborted || !job || (resume && !activeJobStatuses.includes(job.status) && !job.resumeRequestedAt)) return;
-  if (job.bulk) return processBulkSearch(job, { store, findBatches, crawl, verify, settings, interrupt });
+  if (job.bulk) return processBulkSearch(job, { store, findBatches, crawl, verify, settings, interrupt, shouldYield });
   const startedAt = Date.now();
   const timeout = AbortSignal.timeout(settings.jobMaxRuntimeMs);
   const signal = interrupt ? AbortSignal.any([timeout, interrupt]) : timeout;
@@ -405,22 +407,46 @@ export function queueSearchJob(jobId, { resume = false, notBefore = 0 } = {}) {
   runQueuedSearches();
 }
 
-export function startSearchQueue() {
+export function startSearchQueue({ recoveryIntervalMs = 30_000 } = {}) {
+  if (searchRecovery) return;
   acceptingSearches = true;
+  const controller = new AbortController();
+  const { signal } = controller;
+  const finished = (async () => {
+    let includePartial = true;
+    while (!signal.aborted) {
+      try {
+        await recoverSearchJobs({ includePartial, signal });
+        includePartial = false;
+      } catch (err) {
+        if (!signal.aborted) logger.warn({ err }, 'Could not recover unfinished searches. Will retry.');
+      }
+      await delay(recoveryIntervalMs, undefined, { signal, ref: false });
+    }
+  })().catch(err => {
+    if (!signal.aborted) logger.error({ err }, 'Search recovery stopped');
+  });
+  searchRecovery = { controller, finished };
 }
 
 export async function stopSearchQueue() {
   acceptingSearches = false;
+  searchRecovery?.controller.abort();
   pendingSearches.length = 0;
   for (const timer of cooldowns.values()) clearTimeout(timer);
   cooldowns.clear();
   for (const controller of runningControllers.values()) controller.abort();
-  await Promise.all(runningWork);
+  await Promise.all([searchRecovery?.finished, ...runningWork]);
+  searchRecovery = undefined;
   activeSearches.clear();
 }
 
-export async function recoverSearchJobs({ store = getStore(), queue = queueSearchJob } = {}) {
-  for (const job of await store.getRecoveryJobs()) {
+export async function recoverSearchJobs({ store = getStore(), queue = queueSearchJob, includePartial = true, signal } = {}) {
+  const jobs = await store.getRecoveryJobs({ includePartial });
+  const priority = job => job.status === 'queued' && !job.startedAt ? 0 : 1;
+  jobs.sort((first, second) => priority(first) - priority(second));
+  for (const job of jobs) {
+    if (signal?.aborted) return;
     if (job.status === 'partial' && !job.resumeRequestedAt) {
       if (!canResumeSearch(job) || job.errorCode === 'UNSUPPORTED_QUERY') continue;
       const verifiedTarget = !job.bulk && job.verificationRequired === true && job.targetBasis !== 'published';
@@ -431,7 +457,7 @@ export async function recoverSearchJobs({ store = getStore(), queue = queueSearc
       if (!await store.requeuePartialJob(job._id, bulk)) continue;
     }
     const notBefore = job.bulk && job.execution?.providerRetryAt;
-    queue(job._id, { resume: true, ...(notBefore && { notBefore }) });
+    if (!signal?.aborted) queue(job._id, { resume: true, ...(notBefore && { notBefore }) });
   }
 }
 
@@ -450,7 +476,9 @@ function runQueuedSearches() {
     const work = new Promise(resolve => setImmediate(resolve)).then(async () => {
       let continueSearch;
       try {
-        if (!controller.signal.aborted) continueSearch = await processSearchJob(jobId, { resume, interrupt: controller.signal });
+        if (!controller.signal.aborted) continueSearch = await processSearchJob(jobId, {
+          resume, interrupt: controller.signal, shouldYield: () => pendingSearches.length > 0
+        });
       } catch (error) {
         if (!controller.signal.aborted) logger.error({ err: error, jobId: String(jobId) }, 'Unhandled background search error');
       } finally {

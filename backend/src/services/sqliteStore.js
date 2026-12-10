@@ -110,12 +110,12 @@ export function createSqliteStore(DatabaseSync, file) {
       return job;
     },
     getJob: id => describeSearchJob(getJob(id)),
-    getRecoveryJobs() {
+    getRecoveryJobs({ includePartial = true } = {}) {
       const statuses = activeJobStatuses.map(() => '?').join(', ');
       return db.prepare(`SELECT document FROM jobs WHERE ${visibleJobs} AND (json_extract(document, '$.status') IN (${statuses})
         OR json_extract(document, '$.resumeRequestedAt') IS NOT NULL
-        OR (json_extract(document, '$.status') = 'partial' AND json_extract(document, '$.mode') = 'category')) ORDER BY created_at`)
-        .all(...activeJobStatuses).map(readDocument);
+        OR (? AND json_extract(document, '$.status') = 'partial' AND json_extract(document, '$.mode') = 'category')) ORDER BY created_at`)
+        .all(...activeJobStatuses, Number(includePartial)).map(readDocument);
     },
     requeuePartialJob(id, bulk) {
       return transaction(() => {

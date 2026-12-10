@@ -1,9 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm, rmdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { processSearchJob, recoverSearchJobs } from '../src/services/jobService.js';
+import { setTimeout as delay } from 'node:timers/promises';
+import { processSearchJob, recoverSearchJobs, startSearchQueue, stopSearchQueue } from '../src/services/jobService.js';
 import { config } from '../src/config.js';
 import { createSqliteStore } from '../src/services/sqliteStore.js';
+import { connectDatabase, disconnectDatabase, getStore } from '../src/services/store.js';
 import { verificationProvider, verifyStoredEmails } from '../src/services/emailVerification.js';
 
 const input = { category: 'Logistics', country: 'India', city: '', query: 'Logistics, India', targetEmails: 100, emailType: 'business' };
@@ -142,6 +147,55 @@ test('startup requeues partial Auto Finder jobs below target with work remaining
   assert.deepEqual(recovered, [[job._id, { resume: true }]]);
   assert.equal(store.getJob(job._id).status, 'queued');
   assert.equal(store.getJob(job._id).uniqueEmailsFound, 14);
+});
+
+test('the running queue recovers saved progress at startup and picks up later jobs without an enqueue call', { timeout: 5_000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'finder-recovery-'));
+  const databaseFile = join(directory, 'searches.sqlite');
+  const previous = { databaseFile: config.databaseFile, mongoUri: config.mongoUri };
+  Object.assign(config, { databaseFile, mongoUri: '' });
+  t.after(async () => {
+    await stopSearchQueue();
+    await disconnectDatabase();
+    Object.assign(config, previous);
+    await rm(databaseFile, { force: true });
+    await rmdir(directory);
+  });
+
+  function saveOneResult(store, job, email) {
+    store.saveEmail({ ...input, email, normalizedEmail: email, sourceUrl: firstSite }, job._id);
+  }
+
+  await connectDatabase();
+  const beforeRestart = getStore();
+  const interrupted = beforeRestart.createJob({ ...input, mode: 'category', targetEmails: 1 });
+  const startedAt = new Date(Date.now() - 60_000).toISOString();
+  beforeRestart.updateJob(interrupted._id, { status: 'extracting', phase: 'Scanning', startedAt });
+  saveOneResult(beforeRestart, interrupted, 'interrupted@business.test');
+  await disconnectDatabase();
+
+  await connectDatabase();
+  const store = getStore();
+  async function waitForCompletion(id) {
+    let job = store.getJob(id);
+    while (job.status !== 'completed') {
+      await delay(10, undefined, { signal: t.signal });
+      job = store.getJob(id);
+    }
+    return job;
+  }
+
+  startSearchQueue({ recoveryIntervalMs: 20 });
+  const resumed = await waitForCompletion(interrupted._id);
+  assert.equal(resumed.startedAt, startedAt);
+  assert.deepEqual(store.exportEmails({ searchJobId: interrupted._id }), ['interrupted@business.test']);
+
+  const paused = store.createJob({ ...input, mode: 'category', expandLocations: true });
+  store.updateJob(paused._id, { status: 'partial', phase: 'Results saved', execution: { moreLocations: true } });
+  const queued = store.createJob({ ...input, mode: 'category', targetEmails: 1 });
+  saveOneResult(store, queued, 'queued@business.test');
+  assert.equal((await waitForCompletion(queued._id)).uniqueEmailsFound, 1);
+  assert.equal(store.getJob(paused._id).status, 'partial');
 });
 
 test('resuming a job counts previously saved results toward the target', async t => {
