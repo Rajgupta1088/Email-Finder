@@ -5,17 +5,52 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
+import mongoose from 'mongoose';
 import { processSearchJob, recoverSearchJobs, startSearchQueue, stopSearchQueue } from '../src/services/jobService.js';
 import { config } from '../src/config.js';
 import { createSqliteStore } from '../src/services/sqliteStore.js';
 import { connectDatabase, disconnectDatabase, getStore } from '../src/services/store.js';
 import { verificationProvider, verifyStoredEmails } from '../src/services/emailVerification.js';
+import { bulkSearchPlan } from '../src/services/bulkSearchPlan.js';
 
 const input = { category: 'Logistics', country: 'India', city: '', query: 'Logistics, India', targetEmails: 100, emailType: 'business' };
 const firstSite = 'https://one.test/';
 const addresses = (sourceUrl, count, prefix) => Array.from({ length: count }, (_, index) => ({
   email: `${prefix}${index}@business.test`, sourceUrl
 }));
+
+test('regular and bulk jobs resume after a MongoDB interruption without losing saved emails', async t => {
+  for (const bulk of [false, true]) {
+    await t.test(bulk ? 'bulk search' : 'regular search', async t => {
+      const store = createSqliteStore(DatabaseSync, ':memory:');
+      t.after(() => store.close());
+      const job = store.createJob({ ...input, mode: 'category', targetEmails: 2,
+        ...(bulk && { bulk: bulkSearchPlan(2), targetBasis: 'published' }) });
+      const saveMethod = bulk ? 'saveBulkEmail' : 'saveEmail';
+      const connectionLost = new mongoose.mongo.MongoNetworkError('Connection interrupted');
+      let saved = 0;
+      const unavailableStore = { ...store, [saveMethod](...args) {
+        if (saved++ > 0) throw connectionLost;
+        return store[saveMethod](...args);
+      } };
+      const options = {
+        settings: { ...config, bulkSearchWorkers: 1 },
+        findBatches: async function* () { yield [{ url: firstSite }]; },
+        crawl: async url => ({ emails: addresses(url, 2, 'contact'), failed: false })
+      };
+
+      await assert.rejects(processSearchJob(job._id, { store: unavailableStore, ...options }), connectionLost);
+      assert.deepEqual(store.exportEmails({ searchJobId: job._id }), ['contact0@business.test']);
+      const recovered = new Map();
+      await recoverSearchJobs({ store, includePartial: false, queue: (id, options) => recovered.set(id, options) });
+      assert.deepEqual([...recovered], [[job._id, { resume: true }]]);
+
+      await processSearchJob(job._id, { store, ...options, ...recovered.get(job._id) });
+      assert.equal(store.getJob(job._id).status, 'completed');
+      assert.deepEqual(store.exportEmails({ searchJobId: job._id }).sort(), ['contact0@business.test', 'contact1@business.test']);
+    });
+  }
+});
 
 test('selected websites use the crawler and verifier without provider credentials', async t => {
   const store = createSqliteStore(DatabaseSync, ':memory:');

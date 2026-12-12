@@ -8,6 +8,7 @@ import { buildEmailRecord, isEmailTypeAllowed } from './searchContacts.js';
 import { matchesFormulaAddress } from './searchFormula.js';
 import { planSearchLocations, searchLocationKey } from './searchLocations.js';
 import { SearchProviderError } from './searchProviders.js';
+import { isMongoConnectionError } from './store.js';
 import { logger } from '../utils/logger.js';
 
 function limitConcurrency(limit) {
@@ -426,6 +427,7 @@ export async function processBulkSearch(job, { store, findBatches, crawl, verify
   }
 
   if (interrupt?.aborted) return;
+  if (isMongoConnectionError(workerIssue)) throw workerIssue;
 
   const complete = reachedTarget();
   if (workerIssue) logger.error({ err: workerIssue, jobId: String(jobId) }, 'Bulk search worker failed');

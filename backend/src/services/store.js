@@ -38,9 +38,16 @@ export function databaseReady() {
   return config.mongoUri ? mongoose.connection.readyState === 1 : Boolean(sqlite);
 }
 
+export function isMongoConnectionError(error) {
+  return error instanceof mongoose.mongo.MongoNetworkError ||
+    error instanceof mongoose.mongo.MongoServerSelectionError ||
+    error instanceof mongoose.Error.MongooseServerSelectionError ||
+    error instanceof mongoose.mongo.MongoNotConnectedError;
+}
+
 export function getStore() {
   if (!databaseReady()) {
-    throw Object.assign(new Error(`${config.mongoUri ? 'MongoDB' : 'Local database'} is unavailable. Check the API logs and restart the API.`), { status: 503, expose: true });
+    throw Object.assign(new Error(`${config.mongoUri ? 'MongoDB' : 'Local database'} is unavailable. Try again shortly.`), { status: 503, expose: true });
   }
   return config.mongoUri ? mongoStore : sqlite;
 }

@@ -3,7 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { config } from '../config.js';
 import { crawlWebsite, relevantBusinessEmail, runWithConcurrency } from './crawlerService.js';
 import { searchWebsiteBatches } from './searchService.js';
-import { getStore } from './store.js';
+import { getStore, isMongoConnectionError } from './store.js';
 import { activeJobStatuses, canResumeSearch } from './jobStatus.js';
 import { searchLocationKey } from './searchLocations.js';
 import { logger } from '../utils/logger.js';
@@ -375,6 +375,8 @@ export async function processSearchJob(jobId, {
   } catch (error) {
     await verificationWork;
     if (interrupt?.aborted) return;
+    // The recovery loop can pick up the persisted active job after MongoDB reconnects.
+    if (isMongoConnectionError(error)) throw error;
     const budgetEnded = error.code === 'SEARCH_BUDGET' || signal.aborted;
     if (budgetEnded && await queueNextRound()) return true;
     if (!budgetEnded) logger.error({ code: error.code, message: error.message, jobId: String(jobId) }, 'Search job failed');

@@ -1,3 +1,4 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { app, servesFrontend } from './app.js';
 import { disconnectAuth, initializeAuth } from './services/auth.js';
 import { config } from './config.js';
@@ -5,7 +6,7 @@ import { logger } from './utils/logger.js';
 import { drainEmailVerification } from './services/emailVerification.js';
 import { startSearchQueue, stopSearchQueue } from './services/jobService.js';
 import { startRenderWorker } from './services/renderWorker.js';
-import { connectDatabase, databaseType, disconnectDatabase, getStore } from './services/store.js';
+import { connectDatabase, databaseType, disconnectDatabase, getStore, isMongoConnectionError } from './services/store.js';
 import { stopKeepAlive } from './keepalive/routes.js';
 import { seedRenderTarget } from './keepalive/configuration.js';
 
@@ -14,8 +15,12 @@ if (config.onRender && (!config.mongoUri || !servesFrontend)) {
   process.exit(1);
 }
 
-let startupStage = 'database connection';
-try {
+const startupRetry = new AbortController();
+let startupStage;
+let retryStartup = false;
+
+async function initializeServices() {
+  startupStage = 'database connection';
   await connectDatabase();
   startupStage = 'authentication initialization';
   await initializeAuth();
@@ -24,16 +29,23 @@ try {
     await seedRenderTarget(getStore().keepAlive, process.env.RENDER_EXTERNAL_URL);
   }
   logger.info({ databaseType }, 'Database connected');
+}
+
+try {
+  await initializeServices();
 } catch (error) {
   if (config.onRender) {
     logger.error({ stage: startupStage, name: error.name, code: error.code }, 'Render startup failed. Check MongoDB access and initial admin configuration.');
     await disconnectDatabase();
     process.exit(1);
   }
-  logger.warn({ err: error, databaseType }, 'Database unavailable');
+  retryStartup = databaseType === 'mongodb' && isMongoConnectionError(error);
+  logger.warn({ stage: startupStage, name: error.name, code: error.code },
+    retryStartup ? 'Database unavailable. Will reconnect automatically.' : 'Database unavailable');
 }
 
 let releaseWorker;
+let reconnecting;
 let shuttingDown = false;
 const workerError = error => {
   if (shuttingDown) return;
@@ -51,12 +63,29 @@ const server = app.listen(config.port, '0.0.0.0', () => {
       },
       onError: workerError
     });
+  } else if (retryStartup) {
+    const { signal } = startupRetry;
+    reconnecting = (async () => {
+      while (!signal.aborted) {
+        await delay(30_000, undefined, { signal });
+        try {
+          await initializeServices();
+          if (!signal.aborted) startSearchQueue();
+          return;
+        } catch (error) {
+          if (!isMongoConnectionError(error)) throw error;
+        }
+      }
+    })().catch(error => {
+      if (!signal.aborted) logger.error({ stage: startupStage, name: error.name, code: error.code }, 'Database startup retry stopped');
+    });
   } else startSearchQueue();
 });
 
 async function shutdown(signal, exitCode = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
+  startupRetry.abort();
   stopKeepAlive();
   logger.info({ signal }, 'Shutting down');
   const deadline = setTimeout(() => {
@@ -64,7 +93,7 @@ async function shutdown(signal, exitCode = 0) {
     process.exit(1);
   }, 25_000).unref();
   try {
-    await Promise.all([new Promise(resolve => server.close(resolve)), stopSearchQueue()]);
+    await Promise.all([new Promise(resolve => server.close(resolve)), stopSearchQueue(), reconnecting]);
     try {
       await drainEmailVerification();
       await releaseWorker?.();
