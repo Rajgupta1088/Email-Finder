@@ -116,6 +116,7 @@ Backend variables (all are optional; defaults shown in `.env.example`):
 | `OVERTURE_TIMEOUT_MS` | Time budget for one Overture lookup (default 90000 ms). The storage host must support HTTP range requests. |
 | `GOOGLE_SEARCH_API_KEY` / `GOOGLE_SEARCH_ENGINE_ID` | Backend Google Custom Search credentials for an existing eligible project and its search engine |
 | `GOOGLE_PLACES_API_KEY` | Key with Places API (New) enabled and Google Cloud billing. Falls back to `GOOGLE_SEARCH_API_KEY` when omitted. |
+| `SERPAPI_FINDER_API_KEY` | Key for the dedicated **SerpApi** tab. The tab can also use an existing `SERPAPI_API_KEY`. |
 | `BRAVE_SEARCH_API_KEY` | Backend-only subscription key for Brave Web Search |
 | `EXA_API_KEY` | Optional backend key for the [Exa Search API](https://exa.ai/docs/reference/search). With an empty value, searches use the rate-limited Exa MCP service. |
 | `SEARXNG_API_TOKEN` | Optional bearer token if required by the configured SearXNG service |
@@ -177,7 +178,9 @@ API requests that omit `mode` use Category Search. For Formula Search, send `mod
 
 **Google Research** builds an editable Google query from an industry and location. **Open Google** opens that query in the browser. Paste text or links you copy into the Finder to extract website URLs and unchecked email addresses. Pasted addresses can be copied or downloaded as CSV from that tab. Choose **Find emails on websites** to scan up to 50 extracted URLs and save the discovered addresses and source links in Search History. This workflow uses the existing website-scan endpoint and requires no Google API credentials.
 
-**Google Places** searches for businesses and displays their websites when Google returns them. `POST /api/places/search` accepts `query` and an optional `pageToken` from the previous response. The view requests one page at a time, uses Google Maps attribution and keeps results out of Search History and Email Results. Use a Places API (New) key from a billing-enabled project. The business website field is billed under the Text Search Enterprise SKU. [Google Places docs](https://developers.google.com/maps/documentation/places/web-service/text-search) · [Places policies](https://developers.google.com/maps/documentation/places/web-service/policies)
+**Google Maps** searches for businesses and displays their websites when Google returns them. `POST /api/places/search` accepts `query` and an optional `pageToken` from the previous response. The view requests one page at a time, uses Google Maps attribution and keeps results out of Search History and Email Results. Use a Places API (New) key from a billing-enabled project. The business website field is billed under the Text Search Enterprise SKU. [Google Places docs](https://developers.google.com/maps/documentation/places/web-service/text-search) · [Places policies](https://developers.google.com/maps/documentation/places/web-service/policies)
+
+**SerpApi** starts an email search from Google organic results. Set `SERPAPI_FINDER_API_KEY` to configure the dedicated tab. The API accepts the existing Google search payload with `"googleProvider":"serpapi"` on `POST /api/search/start`. The selected provider is saved with the job. Each results page uses a SerpApi request, and the app follows up to ten pages per job. [SerpApi Google Search docs](https://serpapi.com/search-api)
 
 In the Finder, search **Formula presets** by pattern or group, fill the placeholder fields, and click **Apply formula**. Pasting one placeholder pattern into the formula field also opens its fields. The 258 presets cover mailbox and domain filters, company websites, public profiles, directories, PDFs, country suffixes, Boolean groups, dates and wildcards.
 

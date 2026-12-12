@@ -242,3 +242,31 @@ test('database-dependent routes report an unavailable database as a service erro
   assert.equal(body.success, false);
   assert.match(body.error.message, databaseType === 'mongodb' ? /MongoDB is unavailable/ : /Local database is unavailable/);
 });
+
+test('the dedicated SerpApi search rejects missing credentials and preserves the legacy Google request', async () => {
+  const criteria = { mode: 'google', query: 'Logistics companies in Mumbai', targetEmails: 50 };
+  const post = (route, data) => request(`${baseUrl}/search/${route}`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(data)
+  });
+  const selected = { ...criteria, googleProvider: 'serpapi' };
+  const explicit = await post('preview', selected);
+  assert.equal(explicit.status, 200);
+  assert.equal((await explicit.json()).data.googleProvider, 'serpapi');
+  const legacy = await post('preview', criteria);
+  assert.equal((await legacy.json()).data.googleProvider, undefined);
+  assert.equal((await post('preview', { ...criteria, googleProvider: 'unrecognized' })).status, 400);
+
+  const original = { googleSearchApiKey: config.googleSearchApiKey, googleSearchEngineId: config.googleSearchEngineId,
+    serpApiKey: config.serpApiKey, serpApiFinderKey: config.serpApiFinderKey };
+  Object.assign(config, { googleSearchApiKey: 'fixture-google-key', googleSearchEngineId: 'fixture-engine',
+    serpApiKey: '', serpApiFinderKey: '' });
+  try {
+    const response = await post('start', selected);
+    assert.equal(response.status, 502);
+    const { error } = await response.json();
+    assert.equal(error.code, 'PROVIDER_AUTH');
+    assert.match(error.message, /SERPAPI_FINDER_API_KEY/);
+  } finally {
+    Object.assign(config, original);
+  }
+});

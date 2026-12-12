@@ -56,7 +56,7 @@ export async function processSearchJob(jobId, {
     attemptedLocations.filter(location => searchLocationKey(location) !== searchLocationKey(interruptedLocation)) : attemptedLocations;
   const searchedLocations = new Set(previousLocations.map(searchLocationKey));
   const execution = {
-    provider: job.mode === 'google' ? 'google' : settings.searchProvider, generatedQueries: 0, completedQueries: 0, searchResults: 0, resultPages: 0,
+    provider: job.mode === 'google' ? job.googleProvider || 'google' : settings.searchProvider, generatedQueries: 0, completedQueries: 0, searchResults: 0, resultPages: 0,
     uniqueWebsites: 0, websitesProcessed: 0, emailsExtracted: 0, duplicatesRemoved: 0, failedRequests: 0,
     requests: 0, pages: 0, strategy: null, logs: previousExecution?.logs?.slice(-60) || [], queries: [], warnings: [],
     locationsSearched: [...previousLocations], activeLocation: previousExecution?.activeLocation || previousLocations.at(-1),
@@ -107,7 +107,7 @@ export async function processSearchJob(jobId, {
   async function event(entry) {
     switch (entry.type) {
       case 'plan':
-        execution.provider = entry.provider;
+        execution.provider = entry.googleProvider || entry.provider;
         execution.queries = entry.queries.map(({ strategy, query, providerQuery }) => ({ strategy, query, providerQuery }));
         execution.generatedQueries = entry.queries.length;
         execution.warnings = entry.warnings;

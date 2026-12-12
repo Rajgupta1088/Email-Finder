@@ -77,6 +77,7 @@ const websitesSchema = z.object({
 });
 const googleSchema = z.object({
   mode: z.literal('google'),
+  googleProvider: z.literal('serpapi').optional(),
   query: z.string().trim().min(2).max(500),
   targetEmails,
   emailType: z.enum(['all', 'gmail', 'business']).default('all')

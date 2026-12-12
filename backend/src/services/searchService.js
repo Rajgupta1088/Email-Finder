@@ -15,7 +15,10 @@ import { planSearchLocations, searchLocationKey } from './searchLocations.js';
 const braveEndpoint = 'https://api.search.brave.com/res/v1/web/search';
 
 function searchSettings(input, settings) {
-  if (input.mode === 'google') return { ...settings, searchProvider: 'google' };
+  if (input.mode === 'google') {
+    return { ...settings, searchProvider: 'google', googleProvider: input.googleProvider,
+      serpApiKey: input.googleProvider === 'serpapi' ? settings.serpApiFinderKey || settings.serpApiKey : settings.serpApiKey };
+  }
   if (input.webResearch && settings.searchProvider === 'wikidata') return { ...settings, searchProvider: 'exa' };
   return settings;
 }
@@ -82,7 +85,8 @@ async function searchPage(query, index, cursor, get, settings) {
 function makePlan(input, formula, settings) {
   if (input.mode === 'google') {
     const query = input.query;
-    return { provider: 'google', normalized: query, queries: [{ strategy: 'exact', query, providerQuery: query }],
+    return { provider: 'google', ...(input.googleProvider && { googleProvider: input.googleProvider }),
+      normalized: query, queries: [{ strategy: 'exact', query, providerQuery: query }],
       warnings: [], unsupported: '', truncated: false };
   }
   if (input.mode === 'websites') {
@@ -170,7 +174,7 @@ export const previewSearch = (input, formula, previousLocations) => geographicPl
 
 export function requireSearchConfiguration(plan) {
   if (plan.provider === 'google' && plan.queries.some(query => !query.directUrl) &&
-      !plan.queries.some(query => query.directory)) requireGoogleSearch(config);
+      !plan.queries.some(query => query.directory)) requireGoogleSearch(searchSettings({ mode: 'google', googleProvider: plan.googleProvider }, config));
 }
 
 async function directoryPage(item, input, { settings, signal, lookupOverture, lookupFintech }) {

@@ -10,7 +10,7 @@ function externalUrl(raw) {
   return url && ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href : null;
 }
 
-export async function searchGooglePlaces({ query, pageToken }, { settings = config, http = axios, ...runtime } = {}) {
+export async function searchGooglePlaces({ query, pageToken }, { settings = config, http = axios, signal, ...runtime } = {}) {
   const apiKey = settings.googlePlacesApiKey || settings.googleSearchApiKey;
   if (!apiKey) {
     throw new SearchProviderError('PROVIDER_AUTH',
@@ -18,9 +18,10 @@ export async function searchGooglePlaces({ query, pageToken }, { settings = conf
   }
 
   const requestBody = { textQuery: query, pageSize: 20, ...(pageToken ? { pageToken } : {}) };
+  const timeout = AbortSignal.timeout(settings.searchTimeoutMs * 2);
   const request = createSearchTransport({ ...settings, searchProvider: 'Google Places' }, {
-    signal: AbortSignal.timeout(settings.searchTimeoutMs * 2),
     ...runtime,
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     request: (url, options) => http.post(url, requestBody, options)
   });
 

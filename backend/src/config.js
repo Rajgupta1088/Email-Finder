@@ -25,6 +25,7 @@ export const config = {
   braveSearchApiKey: process.env.BRAVE_SEARCH_API_KEY?.trim() || '',
   exaApiKey: process.env.EXA_API_KEY?.trim() || '',
   serpApiKey: process.env.SERPAPI_API_KEY?.trim() || '',
+  serpApiFinderKey: process.env.SERPAPI_FINDER_API_KEY?.trim() || '',
   googleSearchApiKey: process.env.GOOGLE_SEARCH_API_KEY?.trim() || '',
   googleSearchEngineId: process.env.GOOGLE_SEARCH_ENGINE_ID?.trim() || '',
   googlePlacesApiKey: process.env.GOOGLE_PLACES_API_KEY?.trim() || '',

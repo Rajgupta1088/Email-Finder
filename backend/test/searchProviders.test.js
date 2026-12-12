@@ -103,6 +103,23 @@ test('SerpApi distinguishes empty Google results from exhausted search quota', a
   assert.equal(fixture.requests.length, 2);
 });
 
+test('the dedicated SerpApi key applies only to jobs that explicitly select it', async t => {
+  const serp = await provider(t, () => ({ body: { search_metadata: { status: 'Success' },
+    organic_results: [{ link: resultA }] } }), 'serpapi');
+  const google = await provider(t, () => ({ body: { kind: 'customsearch#search', items: [{ link: resultB }] } }), 'google');
+  for (const { runtime } of [serp, google]) runtime.settings.serpApiFinderKey = 'fixture-dedicated-key';
+  const input = { mode: 'google', query: 'Logistics companies in Mumbai' };
+  const { job, store } = await runJob(t, serp.runtime, { ...input, googleProvider: 'serpapi' });
+  assert.equal(store.getJob(job._id).googleProvider, 'serpapi');
+  assert.equal(job.execution.provider, 'serpapi');
+  assert.equal(serp.requests[0].url.searchParams.get('api_key'), 'fixture-dedicated-key');
+  assert.equal(serp.requests[0].url.searchParams.has('key'), false);
+
+  await runJob(t, google.runtime, input);
+  assert.equal(google.requests[0].url.searchParams.get('key'), 'fixture-google-key');
+  assert.equal(google.requests[0].url.searchParams.has('api_key'), false);
+});
+
 test('Google result text keeps the exact query and stops at the requested page count', async t => {
   const query = 'care in [Belleville] "gmail.com" -org -edu -gov';
   const fixture = await provider(t, url => {

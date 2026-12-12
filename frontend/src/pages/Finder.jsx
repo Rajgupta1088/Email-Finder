@@ -34,6 +34,7 @@ export default function Finder() {
   const [form, setForm] = useState({ category: '', country: '', state: '', city: '', formula: '', formulaCountry: '',
     targetEmails: 100, categoryTarget: '100', emailType: 'business', scanAll: false, expandLocations: true, formulaDomains: [], strategies: [],
     googleQuery: '', googleEmailType: 'all', googleSearchSource: 'links', googleResultText: '',
+    serpApiQuery: '', serpApiEmailType: 'business',
     websiteUrls: '', websiteEmailType: 'all', researchFormula: null, researchText: '' });
   const [job, setJob] = useState(null);
   const [error, setError] = useState('');
@@ -49,6 +50,7 @@ export default function Finder() {
   const categoryMode = mode === 'category';
   const formulaMode = mode === 'formula';
   const googleMode = mode === 'google';
+  const serpApiMode = mode === 'serpapi';
   const googleLinksMode = googleMode && form.googleSearchSource === 'links';
   const placesMode = mode === 'places';
   const websiteMode = mode === 'websites';
@@ -56,6 +58,8 @@ export default function Finder() {
   const scansWebsites = websiteMode || researchMode || googleLinksMode;
   const usesLocation = categoryMode || formulaMode;
   const googleQuery = form.googleQuery.trim();
+  const serpApiQuery = form.serpApiQuery.trim();
+  const invalidSearchQuery = (googleMode && googleQuery.length < 2) || (serpApiMode && serpApiQuery.length < 2);
   const findings = useMemo(() => extractResearchText(form.researchText), [form.researchText]);
   const gmailCapture = chromeCapture?.gmailOnly;
   const googleFindings = useMemo(() => extractResearchText(form.googleResultText, gmailCapture), [form.googleResultText, gmailCapture]);
@@ -65,7 +69,7 @@ export default function Finder() {
   const invalidWebsites = scansWebsites && (!websiteUrls.length || websiteUrls.length > maxWebsiteUrls);
   const categoryTarget = Number(form.categoryTarget);
   const invalidCategoryTarget = categoryMode && (!Number.isInteger(categoryTarget) || categoryTarget < 1 || categoryTarget > maxCategoryTarget);
-  const emailTypeKey = googleMode ? 'googleEmailType' : scansWebsites ? 'websiteEmailType' : 'emailType';
+  const emailTypeKey = serpApiMode ? 'serpApiEmailType' : googleMode ? 'googleEmailType' : scansWebsites ? 'websiteEmailType' : 'emailType';
   const countryKey = formulaMode ? 'formulaCountry' : 'country';
   const formulaPayload = useMemo(() => ({
     mode: 'formula', formula: form.formula, country: form.formulaCountry, targetEmails: form.targetEmails,
@@ -177,7 +181,7 @@ export default function Finder() {
   };
   const submit = async event => {
     event.preventDefault();
-    if (submitting || active || invalidCategoryTarget || invalidWebsites || (googleMode && googleQuery.length < 2)) return;
+    if (submitting || active || invalidCategoryTarget || invalidWebsites || invalidSearchQuery) return;
     setError('');
     setSubmitting(true);
     try {
@@ -191,6 +195,8 @@ export default function Finder() {
         payload = { mode: 'websites', query, websiteUrls, emailType, targetEmails };
       } else if (googleMode) {
         payload = { mode, query: googleQuery, emailType, targetEmails };
+      } else if (serpApiMode) {
+        payload = { mode: 'google', googleProvider: 'serpapi', query: serpApiQuery, emailType, targetEmails };
       } else if (formulaMode) {
         payload = formulaPayload;
       }
@@ -236,14 +242,16 @@ export default function Finder() {
           <Box component={placesMode ? 'div' : 'form'} onSubmit={placesMode ? undefined : submit}>
             <Stack spacing={2.2}>
               <ToggleButtonGroup exclusive fullWidth size="small" color="primary" value={mode} aria-label="Search mode"
-                sx={{ '& .MuiToggleButton-root': { minWidth: 0, lineHeight: 1.25, px: { xs: 0.5, sm: 1 } } }}
+                sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, 1fr)', sm: 'repeat(4, 1fr)' }, gap: 0.5,
+                  '& .MuiToggleButtonGroup-grouped': { minWidth: 0, lineHeight: 1.25, m: 0, border: '1px solid', borderColor: 'divider', borderRadius: 1 } }}
                 onChange={(_, value) => changeMode(value)}>
                 <ToggleButton type="button" value="category">Auto Finder</ToggleButton>
                 <ToggleButton type="button" value="research">Google Research</ToggleButton>
                 <ToggleButton type="button" value="websites">Website Emails</ToggleButton>
                 <ToggleButton type="button" value="formula">Formula Search</ToggleButton>
-                <ToggleButton type="button" value="places">Google Places</ToggleButton>
+                <ToggleButton type="button" value="places">Google Maps</ToggleButton>
                 <ToggleButton type="button" value="google">Google Search</ToggleButton>
+                <ToggleButton type="button" value="serpapi">SerpApi</ToggleButton>
               </ToggleButtonGroup>
               {placesMode ? <PlacesSearch onScanWebsites={() => changeMode('websites')} /> : <>
               {researchMode ? <GoogleResearch form={form} change={change} setForm={setForm} findings={findings} maxWebsites={maxWebsiteUrls} />
@@ -251,6 +259,9 @@ export default function Finder() {
                   placeholder="https://company.com/contact" value={form.websiteUrls} onChange={change('websiteUrls')}
                   error={websiteUrls.length > maxWebsiteUrls} helperText={websiteUrls.length > maxWebsiteUrls ? `Enter up to ${maxWebsiteUrls} website URLs.` :
                     `Enter up to ${maxWebsiteUrls} public company website URLs, one per line. Emails and their source pages appear in Search History.`} />
+              : serpApiMode ? <TextField required label="SerpApi search query" placeholder="e.g. Logistics companies in Mumbai"
+                  value={form.serpApiQuery} onChange={change('serpApiQuery')} inputProps={{ minLength: 2, maxLength: 500 }}
+                  helperText="Searches Google results through SerpApi and scans the websites for emails. Each result page uses a SerpApi request." />
               : googleMode ? <>
                 <TextField required label="Google search query" placeholder={'care in [Belleville] "gmail.com" -org -edu -gov'}
                   value={form.googleQuery} onChange={change('googleQuery')}
@@ -331,9 +342,10 @@ export default function Finder() {
               </Stack>}
               <Button type="submit" variant="contained" size="large" startIcon={submitting ? <CircularProgress size={18} color="inherit" /> : <SearchRoundedIcon />}
                 disabled={submitting || active || invalidCategoryTarget || invalidWebsites ||
-                  (formulaMode && templateFields(form.formula).length > 0) || (googleMode && googleQuery.length < 2)}>
+                  (formulaMode && templateFields(form.formula).length > 0) || invalidSearchQuery}>
                 {submitting ? 'Starting search…' : categoryMode ? 'Start bot' : googleLinksMode ? 'Scan Google result websites' :
-                  scansWebsites ? 'Find emails on websites' : googleMode ? 'Scan websites from Google results' : 'Start email search'}
+                  scansWebsites ? 'Find emails on websites' : serpApiMode ? 'Search with SerpApi' :
+                    googleMode ? 'Scan websites from Google results' : 'Start email search'}
               </Button>
               <Typography variant="caption" color="text.secondary">{categoryMode ?
                 'The bot searches the web with multiple queries and scans company sites. The target counts unique published emails.' :

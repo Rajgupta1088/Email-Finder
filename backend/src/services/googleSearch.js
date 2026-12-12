@@ -7,6 +7,9 @@ const serpApiEndpoint = 'https://serpapi.com/search.json';
 export const maxGoogleResultPages = 10;
 
 export function requireGoogleSearch(settings) {
+  if (settings.googleProvider === 'serpapi' && !settings.serpApiKey) {
+    throw new SearchProviderError('PROVIDER_AUTH', 'Add SERPAPI_FINDER_API_KEY to the backend environment to use the SerpApi tab.');
+  }
   if (!settings.serpApiKey && (!settings.googleSearchApiKey || !settings.googleSearchEngineId)) {
     throw new SearchProviderError('PROVIDER_AUTH',
       'Automatic Google Search needs a configured search provider. Use Chrome / Paste results without a key, or configure SERPAPI_API_KEY or GOOGLE_SEARCH_API_KEY and GOOGLE_SEARCH_ENGINE_ID from an eligible project.');
@@ -30,7 +33,7 @@ async function serpApiGooglePage(query, start, get, apiKey) {
     params: { engine: 'google', q: query, start, safe: 'active', api_key: apiKey }
   }, data => {
     if (data?.search_metadata?.status !== 'Success' ||
-        (data.organic_results != null && !Array.isArray(data.organic_results))) {
+      (data.organic_results != null && !Array.isArray(data.organic_results))) {
       throw new SearchProviderError('PROVIDER_RESPONSE', 'SerpApi could not return a completed Google search. Try again or paste Google result links.');
     }
     const items = data.organic_results || [];

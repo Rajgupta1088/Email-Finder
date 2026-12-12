@@ -1,0 +1,21 @@
+$kind: http-request
+name: Dedicated SerpApi query
+order: 8500
+url: '{{base_url}}/search/preview'
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {"mode":"google","googleProvider":"serpapi","query":"Logistics companies in Mumbai","targetEmails":50,"emailType":"business"}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Preserves explicit SerpApi selection and the search query", function () {
+        pm.response.to.have.status(200);
+        const data = pm.response.json().data;
+        pm.expect(data.googleProvider).to.equal("serpapi");
+        pm.expect(data.queries.map(item => item.providerQuery)).to.eql(["Logistics companies in Mumbai"]);
+      });

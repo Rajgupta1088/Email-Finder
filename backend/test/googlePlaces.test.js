@@ -44,6 +44,18 @@ test('Places rejects unauthorized keys without returning upstream request detail
     error => error.code === 'PROVIDER_AUTH' && /Places API \(New\)/.test(error.message) && !error.message.includes('fixture-key'));
 });
 
+test('Places passes caller cancellation to the upstream request', async () => {
+  const controller = new AbortController();
+  const http = { post: async (_url, _body, { signal }) => {
+    controller.abort();
+    assert.equal(signal.aborted, true);
+    throw signal.reason;
+  } };
+  await assert.rejects(searchGooglePlaces({ query: 'Logistics in Moscow' }, {
+    settings, http, schedule: new Map(), signal: controller.signal
+  }), { code: 'SEARCH_BUDGET' });
+});
+
 test('Places validation is available locally and the endpoint disables response caching', async t => {
   const server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));

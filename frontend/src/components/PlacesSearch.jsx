@@ -12,7 +12,7 @@ export default function PlacesSearch({ onScanWebsites }) {
   const request = useRef(null);
   useEffect(() => () => request.current?.abort(), []);
 
-  async function search(text, pageToken) {
+  async function search(text, pageToken, page = 1) {
     const controller = new AbortController();
     request.current?.abort();
     request.current = controller;
@@ -22,7 +22,7 @@ export default function PlacesSearch({ onScanWebsites }) {
     try {
       const { data } = await api.post('/places/search', { query: text, pageToken },
         { signal: controller.signal, timeout: 30000 });
-      if (!controller.signal.aborted) setResult({ ...data.data, query: text });
+      if (!controller.signal.aborted) setResult({ ...data.data, query: text, page });
     } catch (err) {
       if (!controller.signal.aborted) setError(searchError(err));
     } finally {
@@ -45,7 +45,7 @@ export default function PlacesSearch({ onScanWebsites }) {
         {loading ? 'Searching Google Places…' : 'Find businesses'}
       </Button>
       <Typography variant="caption" color="text.secondary">
-        Google Places searches show business websites where available. <Link to="/places-information">Places terms and privacy</Link>
+        Google Maps shows up to 20 businesses per page and includes website links where available. <Link to="/places-information">Places terms and privacy</Link>
       </Typography>
     </Stack>
     {error && <Alert severity="error">{error}</Alert>}
@@ -54,8 +54,11 @@ export default function PlacesSearch({ onScanWebsites }) {
         <Typography fontWeight={700}>{result.query}</Typography>
         <Typography variant="caption" sx={{ color: '#5e5e5e', fontWeight: 500 }} translate="no" noWrap>Google Maps</Typography>
       </Stack>
+      {result.places.length > 0 && <Typography variant="body2" color="text.secondary" role="status" sx={{ mb: 1 }}>
+        Page {result.page} · {result.places.length} {result.places.length === 1 ? 'business' : 'businesses'}
+      </Typography>}
       {result.places.some(place => place.websiteUrl) && <Button type="button" size="small" onClick={onScanWebsites}
-        sx={{ mb: 1.5 }}>Scan company websites for emails</Button>}
+        sx={{ mb: 1.5 }}>Open Website Emails</Button>}
       {result.places.length === 0 && <Typography color="text.secondary">Google Places returned no matching businesses.</Typography>}
       {result.places.map((place, index) => <Fragment key={place.id}>
         {index > 0 && <Divider sx={{ my: 1.5 }} />}
@@ -75,7 +78,9 @@ export default function PlacesSearch({ onScanWebsites }) {
         </Stack>
       </Fragment>)}
       {result.nextPageToken && <Button size="small" variant="outlined" sx={{ mt: 2 }} disabled={loading}
-        onClick={() => search(result.query, result.nextPageToken)}>Next results</Button>}
+        onClick={() => search(result.query, result.nextPageToken, result.page + 1)}>
+        {loading ? 'Loading…' : 'Next results'}
+      </Button>}
     </Box>}
   </Stack>;
 }

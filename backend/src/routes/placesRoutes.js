@@ -10,11 +10,16 @@ const schema = z.object({
 
 router.post('/search', async (req, res, next) => {
   res.set('Cache-Control', 'no-store');
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  res.once('close', abort);
   try {
-    const data = await searchGooglePlaces(schema.parse(req.body));
-    res.json({ success: true, data });
+    const data = await searchGooglePlaces(schema.parse(req.body), { signal: controller.signal });
+    if (!controller.signal.aborted) res.json({ success: true, data });
   } catch (error) {
-    next(error);
+    if (!controller.signal.aborted) next(error);
+  } finally {
+    res.off('close', abort);
   }
 });
 
