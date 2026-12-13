@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useOutletContext } from 'react-router-dom';
 import {
   Alert, Autocomplete, Box, Button, Card, CardContent, Checkbox, Chip, CircularProgress, FormControl, FormControlLabel, InputLabel,
   LinearProgress, MenuItem, Select, Stack, TextField, ToggleButton, ToggleButtonGroup, Typography
@@ -13,6 +13,7 @@ import { ExecutionDetails, FormulaControls } from '../components/FormulaControls
 import GoogleResearch, { ResearchEmailList, ResearchPasteField } from '../components/GoogleResearch.jsx';
 import GoogleResultReader from '../components/GoogleResultReader.jsx';
 import PlacesSearch from '../components/PlacesSearch.jsx';
+import { useAuth } from './Auth.jsx';
 import { templateFields } from '../components/formulaTemplates.js';
 import { extractResearchText, googleResearchUrl, researchPasteLimit } from '../research.js';
 
@@ -30,6 +31,9 @@ const countries = [
 
 export default function Finder() {
   const navigate = useNavigate();
+  const { user } = useAuth();
+  const { openExaKeyDialog } = useOutletContext();
+  const isAdmin = user.role === 'superadmin';
   const [mode, setMode] = useState('category');
   const [form, setForm] = useState({ category: '', country: '', state: '', city: '', formula: '', formulaCountry: '',
     targetEmails: 100, categoryTarget: '100', emailType: 'business', scanAll: false, expandLocations: true, formulaDomains: [], strategies: [],
@@ -77,6 +81,11 @@ export default function Finder() {
   }), [form.formula, form.formulaCountry, form.targetEmails, form.formulaDomains, form.strategies]);
 
   useEffect(() => {
+    if (!isAdmin && !user.exaKeyConfigured) openExaKeyDialog();
+  }, [isAdmin, user.exaKeyConfigured, openExaKeyDialog]);
+
+  useEffect(() => {
+    if (!isAdmin) return undefined;
     function importChromeResults(event) {
       const data = event.data;
       if (event.source !== window || event.origin !== window.location.origin || data?.type !== 'email-finder.chrome-capture' ||
@@ -95,7 +104,7 @@ export default function Finder() {
     }
     window.addEventListener('message', importChromeResults);
     return () => window.removeEventListener('message', importChromeResults);
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => {
     if (!active) return undefined;
@@ -181,6 +190,10 @@ export default function Finder() {
   };
   const submit = async event => {
     event.preventDefault();
+    if (!isAdmin && !user.exaKeyConfigured) {
+      openExaKeyDialog();
+      return;
+    }
     if (submitting || active || invalidCategoryTarget || invalidWebsites || invalidSearchQuery) return;
     setError('');
     setSubmitting(true);
@@ -203,7 +216,8 @@ export default function Finder() {
       const { data } = await api.post('/search/start', payload);
       setJob(data.data.job);
     } catch (err) {
-      setError(searchError(err));
+      if (err.response?.data?.error?.code === 'EXA_KEY_REQUIRED' && !isAdmin) openExaKeyDialog();
+      else setError(searchError(err));
     } finally {
       setSubmitting(false);
     }
@@ -235,13 +249,14 @@ export default function Finder() {
     <Stack spacing={3} data-chrome-capture="ready">
       <Box className="page-heading">
         <Box><Typography variant="h4">Email Finder</Typography><Typography color="text.secondary" sx={{ mt: 0.6 }}>Find publicly listed business emails on company websites.</Typography></Box>
+        {!isAdmin && <Button variant="outlined" onClick={openExaKeyDialog}>{user.exaKeyConfigured ? 'Update Exa key' : 'Add Exa key'}</Button>}
       </Box>
       <Box className={placesMode ? undefined : 'finder-layout'} sx={placesMode ? { maxWidth: 820 } : undefined}>
         <Card className="panel-card finder-form-card"><CardContent>
           <Typography variant="h6" fontWeight={700}>Search criteria</Typography>
           <Box component={placesMode ? 'div' : 'form'} onSubmit={placesMode ? undefined : submit}>
             <Stack spacing={2.2}>
-              <ToggleButtonGroup exclusive fullWidth size="small" color="primary" value={mode} aria-label="Search mode"
+              {isAdmin && <ToggleButtonGroup exclusive fullWidth size="small" color="primary" value={mode} aria-label="Search mode"
                 sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(2, 1fr)', sm: 'repeat(4, 1fr)' }, gap: 0.5,
                   '& .MuiToggleButtonGroup-grouped': { minWidth: 0, lineHeight: 1.25, m: 0, border: '1px solid', borderColor: 'divider', borderRadius: 1 } }}
                 onChange={(_, value) => changeMode(value)}>
@@ -252,7 +267,7 @@ export default function Finder() {
                 <ToggleButton type="button" value="places">Google Maps</ToggleButton>
                 <ToggleButton type="button" value="google">Google Search</ToggleButton>
                 <ToggleButton type="button" value="serpapi">SerpApi</ToggleButton>
-              </ToggleButtonGroup>
+              </ToggleButtonGroup>}
               {placesMode ? <PlacesSearch onScanWebsites={() => changeMode('websites')} /> : <>
               {researchMode ? <GoogleResearch form={form} change={change} setForm={setForm} findings={findings} maxWebsites={maxWebsiteUrls} />
               : websiteMode ? <TextField required multiline minRows={4} maxRows={10} label="Company website URLs"

@@ -19,6 +19,8 @@ const verificationSchema = new mongoose.Schema({
 const emailSchema = new mongoose.Schema({
   email: { type: String, required: true, trim: true },
   normalizedEmail: { type: String, required: true, lowercase: true, trim: true },
+  ownerId: String,
+  ownerName: String,
   emailType: { type: String, enum: ['gmail', 'business', 'other'], required: true },
   sourceUrl: { type: String, required: true },
   category: { type: String, required: true },
@@ -33,7 +35,7 @@ const emailSchema = new mongoose.Schema({
   discoveredAt: { type: Date, default: Date.now }
 }, { timestamps: true, bufferCommands: false });
 
-emailSchema.index({ normalizedEmail: 1 }, { unique: true });
+emailSchema.index({ ownerId: 1, normalizedEmail: 1 }, { unique: true });
 emailSchema.index({ searchJobIds: 1, discoveredAt: -1 });
 emailSchema.index({ searchJobId: 1, bulkBatch: 1 }, { partialFilterExpression: { bulkBatch: { $exists: true } } });
 emailSchema.index({ discoveredAt: -1 });

@@ -29,11 +29,15 @@ The local verifier checks the address syntax, resolves the domain’s mail routi
 
 The default Super Admin login email is `admin@emailmarketing.test`. Set `SUPER_ADMIN_EMAIL` before first startup or before migrating a username-only Super Admin to choose a different address. Set `SUPER_ADMIN_PASSWORD` before first startup to supply a password of at least 12 characters. Otherwise, the generated password is written to `.data/super-admin-credentials.txt` by default, alongside the configured SQLite data path. Keep this file private. Existing accounts keep their passwords.
 
-Sign in and open **User Management** to create accounts using email addresses. Existing accounts that already used an email as their username can sign in with that email. For older accounts with a plain username, use **Set login email** to enable email sign-in with the existing password. User accounts share the Finder workspace. Only Super Admin can manage user accounts. For HTTPS deployments set `AUTH_SECURE_COOKIE=true`.
+Sign in as Super Admin and open **User Management** to create accounts using email addresses. Older accounts with a plain username can use **Set login email** to enable email sign-in with the existing password. Regular users run Auto Finder with a personal Exa key and see their own searches, contacts, dashboard counts, and exports. Super Admin can see all records and filter Search History and Email Results by account. Existing records without ownership metadata remain available to Super Admin. For HTTPS deployments set `AUTH_SECURE_COOKIE=true`.
+
+Set `EXA_KEY_ENCRYPTION_SECRET` to a persistent Base64-encoded 32-byte secret before saving personal keys. Use the same secret on every server that uses the same database. Regular users save keys in Email Finder. Super Admin search providers use server-side environment variables such as `EXA_API_KEY` and `SERPAPI_FINDER_API_KEY`.
 
 For Docker, set `SUPER_ADMIN_PASSWORD` in the local `.env` before starting Compose so the initial password is available outside the container.
 
 API clients sign in with `POST /api/auth/login`, sending `email` and `password` as JSON. Email matching is case-insensitive. Preserve the session cookie and include `X-Finder-Request: 1` on write requests. `GET /api/auth/me` shows the current account and `POST /api/auth/logout` revokes the active session.
+
+Regular users can save or replace their key with `PUT /api/auth/exa-key` and a JSON `key` field. Account responses report `exaKeyConfigured`. Search start returns `409` with `EXA_KEY_REQUIRED` when a personal key is missing. Super Admin can pass `ownerId` to the history, email list, category, and export endpoints. Use `superadmin` for records created through the admin tools or before ownership tracking.
 
 After `npm install` on a fresh checkout, start the frontend and API with:
 

@@ -22,6 +22,32 @@ const furniture = { ...input(1001), category: 'Furniture', query: 'Furniture, In
 const fakeProvider = { ...config, searchProvider: 'searxng', overtureEnabled: false, searchMaxRetries: 0,
   searchMaxQueries: 3, searchMaxPagesPerQuery: 1, searchRequestIntervalMs: 1, bulkSearchWorkers: 2 };
 
+test('a bulk job yields after a saved result batch and resumes the same location', async t => {
+  const store = createSqliteStore(DatabaseSync, ':memory:');
+  t.after(() => store.close());
+  const job = store.createJob(furniture);
+  const visits = [];
+  const options = {
+    store, settings: { ...config, bulkSearchWorkers: 1 },
+    findBatches: async function* () {
+      yield [{ url: 'https://first.test/' }];
+      yield [{ url: 'https://second.test/' }];
+    },
+    crawl: async url => {
+      const host = new URL(url).hostname;
+      visits.push(host);
+      return { attempts: 1, emails: [contact(`sales@${host}`, url)] };
+    }
+  };
+
+  assert.equal(await processSearchJob(job._id, { ...options, shouldYield: () => visits.length > 0 }), true);
+  assert.equal(store.getJob(job._id).status, 'queued');
+  assert.deepEqual(store.getBulkCheckpoints(job._id), ['site:first.test']);
+  await processSearchJob(job._id, { ...options, resume: true });
+  assert.deepEqual(visits, ['first.test', 'second.test']);
+  assert.deepEqual(store.exportEmails({ searchJobId: job._id }), ['sales@first.test', 'sales@second.test']);
+});
+
 test('a 20,000-email job uses 200 batches, crawls in parallel, and caps globally new results', async t => {
   const store = createSqliteStore(DatabaseSync, ':memory:');
   t.after(() => store.close());

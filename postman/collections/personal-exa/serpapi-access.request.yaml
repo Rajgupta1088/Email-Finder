@@ -1,0 +1,18 @@
+$kind: http-request
+name: SerpApi access boundary
+order: 2000
+url: '{{base_url}}/search/preview'
+method: POST
+headers:
+  Content-Type: application/json
+body:
+  type: json
+  content: |-
+    {"mode":"google","googleProvider":"serpapi","query":"Logistics companies in Mumbai","targetEmails":50}
+scripts:
+  - type: afterResponse
+    language: text/javascript
+    code: |-
+      pm.test("Regular user cannot select SerpApi", function () {
+        pm.response.to.have.status(403);
+      });

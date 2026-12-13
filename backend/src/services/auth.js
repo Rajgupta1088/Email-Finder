@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID, scrypt, timingSafeEqual, createHash } from 'node:crypto';
+import { randomBytes, randomUUID, scrypt, timingSafeEqual, createHash, createCipheriv, createDecipheriv } from 'node:crypto';
 import { promisify } from 'node:util';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { Router } from 'express';
 import { z } from 'zod';
 import mongoose from 'mongoose';
-import { config } from '../config.js';
+import { config, readLocalExaEncryptionSecret } from '../config.js';
 
 const derive = promisify(scrypt);
 const cookie = 'finder_session';
@@ -16,7 +16,8 @@ const digest = value => createHash('sha256').update(value).digest('hex');
 const token = req => /(?:^|;\s*)finder_session=([a-f0-9]{64})(?:;|$)/.exec(req.headers.cookie || '')?.[1];
 const passwordHash = async (password, salt = randomBytes(16).toString('hex')) =>
   salt + ':' + (await derive(password, salt, 64)).toString('hex');
-const publicUser = ({ email, role }) => ({ email, role });
+const publicUser = ({ email, role, exaCredential }) => ({ email, role,
+  ...(role === 'user' && { exaKeyConfigured: Boolean(exaCredential) }) });
 const managedUser = ({ username, email, role }) => ({
   id: username, email: email ?? null, role, ...(email ? {} : { legacyUsername: username })
 });
@@ -33,6 +34,36 @@ const adminAccountId = 'superadmin';
 const defaultAdminEmail = 'admin@emailmarketing.test';
 
 let authStore;
+
+export function exaKeyRequired() {
+  return Object.assign(new Error('Add your Exa API key to start a search.'), { status: 409, code: 'EXA_KEY_REQUIRED', expose: true });
+}
+
+function exaEncryptionKey() {
+  if (!config.exaKeyEncryptionSecret && !config.onRender && config.nodeEnv === 'development') {
+    const secret = readLocalExaEncryptionSecret();
+    if (Buffer.from(secret, 'base64').length === 32) config.exaKeyEncryptionSecret = secret;
+  }
+  const key = Buffer.from(config.exaKeyEncryptionSecret, 'base64');
+  if (key.length !== 32) throw Object.assign(new Error('Exa key storage is unavailable. Contact your administrator.'),
+    { status: 503, code: 'EXA_KEY_STORAGE_UNAVAILABLE', expose: true });
+  return key;
+}
+
+export async function getUserExaKey(username) {
+  const credential = (await authStore?.findAccount(username))?.exaCredential;
+  if (!credential) throw exaKeyRequired();
+  const encryptionKey = exaEncryptionKey();
+  try {
+    const [iv, tag, data] = credential.split('.').map(value => Buffer.from(value, 'base64url'));
+    const decipher = createDecipheriv('aes-256-gcm', encryptionKey, iv);
+    decipher.setAAD(Buffer.from(username));
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+  } catch {
+    throw exaKeyRequired();
+  }
+}
 export async function initializeAuth() {
   const collection = mongoose.connection.readyState === 1 ? mongoose.connection.collection('finder_users') : null;
   if (config.onRender && !collection) throw new Error('MongoDB is required for Render authentication.');
@@ -51,6 +82,9 @@ export async function initializeAuth() {
     try {
       if (!database.prepare('PRAGMA table_info(users)').all().some(column => column.name === 'email')) {
         database.exec('ALTER TABLE users ADD COLUMN email TEXT');
+      }
+      if (!database.prepare('PRAGMA table_info(users)').all().some(column => column.name === 'exaCredential')) {
+        database.exec('ALTER TABLE users ADD COLUMN exaCredential TEXT');
       }
       database.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_email ON users(email); COMMIT;');
     } catch (error) {
@@ -119,6 +153,8 @@ export async function initializeAuth() {
   }
   authStore = {
     findEmail, findAccount, insert, assignEmail,
+    saveExaKey: (username, exaCredential) => collection ? collection.updateOne({ username, role: 'user' }, { $set: { exaCredential } }) :
+      database.prepare('UPDATE users SET exaCredential = ? WHERE username = ? AND role = ?').run(exaCredential, username, 'user'),
     close: () => database?.close(),
     list: () => collection ? collection.find({}, { projection: { _id: 0, username: 1, email: 1, role: 1 } }).sort({ email: 1, username: 1 }).toArray()
       : database.prepare('SELECT username, email, role FROM users ORDER BY email, username').all(),
@@ -201,6 +237,20 @@ authRoutes.post('/login', async (req,res,next) => {
   } catch(error) { next(error); }
 });
 authRoutes.get('/me',requireUser,(req,res)=>res.json({success:true,data:publicUser(req.user)}));
+authRoutes.put('/exa-key', requireUser, async (req, res, next) => {
+  try {
+    if (req.user.role !== 'user') return deny(res, 403, 'Super Admin keys are configured on the server.');
+    const { key } = z.object({ key: z.string().trim().min(10).max(512).regex(/^[\x21-\x7e]+$/, 'Enter a single Exa API key.') }).parse(req.body);
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', exaEncryptionKey(), iv);
+    cipher.setAAD(Buffer.from(req.user.username));
+    const encrypted = Buffer.concat([cipher.update(key, 'utf8'), cipher.final()]);
+    const credential = [iv, cipher.getAuthTag(), encrypted].map(bytes => bytes.toString('base64url')).join('.');
+    const result = await authStore.saveExaKey(req.user.username, credential);
+    if ((result.matchedCount ?? result.changes) !== 1) return deny(res, 401, 'Sign in to continue.');
+    res.json({ success: true, data: { exaKeyConfigured: true } });
+  } catch (error) { next(error); }
+});
 authRoutes.post('/logout',async (req,res,next)=>{
   try {
     const id=token(req);

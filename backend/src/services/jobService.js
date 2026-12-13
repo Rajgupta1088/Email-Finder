@@ -14,6 +14,8 @@ import { isAllowedEmail } from './emailExtraction.js';
 import { companyWebsiteCandidates } from './businessSiteResearch.js';
 import { buildEmailRecord, isEmailTypeAllowed } from './searchContacts.js';
 import { processBulkSearch } from './bulkSearchService.js';
+import { getUserExaKey } from './auth.js';
+import { verificationStore } from './ownership.js';
 
 const activeSearches = new Set();
 const pendingSearches = [];
@@ -29,6 +31,21 @@ export async function processSearchJob(jobId, {
 } = {}) {
   const job = await store.getJob(jobId);
   if (interrupt?.aborted || !job || (resume && !activeJobStatuses.includes(job.status) && !job.resumeRequestedAt)) return;
+  if (job.ownerId) {
+    try {
+      settings = { ...settings, searchProvider: 'exa', personalExaKey: await getUserExaKey(job.ownerId) };
+    } catch (error) {
+      if (!['EXA_KEY_REQUIRED', 'EXA_KEY_STORAGE_UNAVAILABLE'].includes(error.code)) throw error;
+      if (!interrupt?.aborted) await store.updateJob(jobId, { status: 'failed', phase: 'Exa key required',
+        error: error.message, errorCode: error.code, completedAt: new Date() });
+      return;
+    }
+  }
+  const ownership = { ownerId: job.ownerId, ownerName: job.ownerName };
+  const underlying = store;
+  store = { ...underlying, ...verificationStore(underlying, job.ownerId ?? null),
+    saveEmail: (email, id) => underlying.saveEmail({ ...email, ...ownership }, id),
+    saveBulkEmail: (email, id, batch) => underlying.saveBulkEmail({ ...email, ...ownership }, id, batch) };
   if (job.bulk) return processBulkSearch(job, { store, findBatches, crawl, verify, settings, interrupt, shouldYield });
   const startedAt = Date.now();
   const timeout = AbortSignal.timeout(settings.jobMaxRuntimeMs);
@@ -255,7 +272,9 @@ export async function processSearchJob(jobId, {
       if (backgroundVerification) queueVerification(unchecked);
       else await verifyCandidates(unchecked);
     }
-    const batches = signal.aborted || shouldStopDiscovery() ? [] : findBatches(job, formula, { event, signal, settings, targetReached, previousLocations });
+    const batches = signal.aborted || shouldStopDiscovery() ? [] : findBatches(job, formula, {
+      event, signal, settings, targetReached, previousLocations, shouldYield
+    });
     for await (const candidates of batches) {
       if (signal.aborted) break;
       const websites = [];
@@ -405,7 +424,9 @@ export function queueSearchJob(jobId, { resume = false, notBefore = 0 } = {}) {
     cooldowns.set(id, timer);
     return;
   }
-  pendingSearches.push({ jobId, resume });
+  const firstRecovery = resume ? -1 : pendingSearches.findIndex(entry => entry.resume);
+  if (firstRecovery === -1) pendingSearches.push({ jobId, resume });
+  else pendingSearches.splice(firstRecovery, 0, { jobId, resume });
   runQueuedSearches();
 }
 
@@ -445,8 +466,17 @@ export async function stopSearchQueue() {
 
 export async function recoverSearchJobs({ store = getStore(), queue = queueSearchJob, includePartial = true, signal } = {}) {
   const jobs = await store.getRecoveryJobs({ includePartial });
-  const priority = job => job.status === 'queued' && !job.startedAt ? 0 : 1;
-  jobs.sort((first, second) => priority(first) - priority(second));
+  const priority = job => {
+    if (job.resumeRequestedAt || (job.status === 'queued' && !job.startedAt)) return 0;
+    return job.status === 'partial' ? 2 : 1;
+  };
+  const submittedAt = job => Date.parse(job.createdAt || job.startedAt) || 0;
+  jobs.sort((first, second) => {
+    const firstPriority = priority(first);
+    const order = firstPriority - priority(second);
+    if (order || firstPriority !== 1) return order;
+    return submittedAt(second) - submittedAt(first);
+  });
   for (const job of jobs) {
     if (signal?.aborted) return;
     if (job.status === 'partial' && !job.resumeRequestedAt) {

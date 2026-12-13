@@ -15,6 +15,8 @@ import { planSearchLocations, searchLocationKey } from './searchLocations.js';
 const braveEndpoint = 'https://api.search.brave.com/res/v1/web/search';
 
 function searchSettings(input, settings) {
+  if (input.ownerId) return { ...settings, searchProvider: 'exa', userExaOwnerId: input.ownerId,
+    exaApiKey: settings.personalExaKey || '', userExaOnly: true };
   if (input.mode === 'google') {
     return { ...settings, searchProvider: 'google', googleProvider: input.googleProvider,
       serpApiKey: input.googleProvider === 'serpapi' ? settings.serpApiFinderKey || settings.serpApiKey : settings.serpApiKey };
@@ -95,6 +97,7 @@ function makePlan(input, formula, settings) {
       warnings: [], unsupported: '', truncated: false };
   }
   const plan = buildSearchPlan(input, formula, { provider: settings.searchProvider, maxQueries: settings.searchMaxQueries });
+  if (input.ownerId) return plan;
   const directUrl = directWebsiteForFormula(formula);
   if (directUrl && (!input.strategies?.length || input.strategies.includes('exact'))) {
     const { normalized } = plan;
@@ -250,7 +253,7 @@ function publicResult(item) {
 
 export async function* searchWebsiteBatches(input, formula, {
   settings = config, event = async () => {}, lookupOverture = findOvertureWebsites, lookupFintech = findFintechWebsites,
-  targetReached = () => false, previousLocations = [], checkpointQuery, ...runtime
+  targetReached = () => false, shouldYield = () => false, previousLocations = [], checkpointQuery, ...runtime
 } = {}) {
   settings = searchSettings(input, settings);
   const plan = geographicPlan(input, formula, settings, previousLocations);
@@ -298,7 +301,7 @@ export async function* searchWebsiteBatches(input, formula, {
     const locationChanged = item.location && item.location !== currentLocation;
     if (locationChanged) {
       while (!expanding && remainingDirectoryBatches.length && !runtime.signal?.aborted) yield remainingDirectoryBatches.shift();
-      if (runtime.signal?.aborted || (currentLocation && targetReached())) break;
+      if (runtime.signal?.aborted || (currentLocation && (targetReached() || (expanding && shouldYield())))) break;
       remainingWebLocations.delete(item.location);
     }
     if (!item.directory && providerError) continue;

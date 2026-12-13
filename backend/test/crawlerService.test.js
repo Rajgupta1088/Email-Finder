@@ -1,8 +1,37 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { crawlWebsite, extractEmails, relevantBusinessEmail } from '../src/services/crawlerService.js';
+import axios from 'axios';
+import { config } from '../src/config.js';
+import { crawlWebsite, extractEmails, fetchPublicPage, relevantBusinessEmail } from '../src/services/crawlerService.js';
 import { buildQueries } from '../src/services/searchService.js';
 import { resolvePublicUrl } from '../src/services/safeHttp.js';
+
+test('a long robots crawl delay keeps its exclusion without holding a search worker', async t => {
+  t.mock.method(axios, 'get', async url => ({ status: 200, headers: {}, data:
+    url.endsWith('/robots.txt') ? 'User-agent: *\nCrawl-delay: 600' : 'Public business page' }));
+  t.mock.property(config, 'crawlDomainDelayMs', 0);
+  const origin = 'https://8.8.8.8';
+  const first = await fetchPublicPage(origin);
+  assert.equal(first.data, 'Public business page');
+  await assert.rejects(fetchPublicPage(`${origin}/contact`), /requires a longer interval/);
+  assert.equal(axios.get.mock.callCount(), 2);
+});
+
+test('a stalled robots request releases the page deadline and prevents page access', async t => {
+  let robotsSignal;
+  t.mock.property(config, 'crawlTimeoutMs', 75);
+  t.mock.method(axios, 'get', (url, { signal }) => {
+    assert.ok(url.endsWith('/robots.txt'));
+    robotsSignal = signal;
+    return new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+  });
+  await assert.rejects(fetchPublicPage('https://8.8.4.4/', { timeoutMs: 15 }), /request timed out/);
+  assert.equal(await fetchPublicPage('https://8.8.4.4/contact', { timeoutMs: 200 }), null);
+  assert.equal(robotsSignal.aborted, true);
+  assert.equal(axios.get.mock.callCount(), 1);
+});
 
 test('extractEmails normalizes, filters invalid values, and removes duplicates', async () => {
   assert.deepEqual(extractEmails('Contact INFO@Company.test or info@company.test, user@example.org, name-here@company.test, invalid @x'), [

@@ -16,8 +16,8 @@ export function createSqliteStore(DatabaseSync, file) {
     PRAGMA journal_mode = WAL;
     CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, document TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS emails (
-      id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, type TEXT NOT NULL,
-      discovered_at TEXT NOT NULL, document TEXT NOT NULL
+      id TEXT PRIMARY KEY, address TEXT NOT NULL, type TEXT NOT NULL,
+      discovered_at TEXT NOT NULL, document TEXT NOT NULL, owner_id TEXT NOT NULL DEFAULT '', UNIQUE(owner_id, address)
     );
     CREATE TABLE IF NOT EXISTS sources (
       email_id TEXT NOT NULL REFERENCES emails(id) ON DELETE CASCADE,
@@ -53,6 +53,30 @@ export function createSqliteStore(DatabaseSync, file) {
     }
   }
 
+  const hasEmailOwner = () => db.prepare('PRAGMA table_info(emails)').all().some(column => column.name === 'owner_id');
+  if (!hasEmailOwner()) {
+    db.exec('PRAGMA foreign_keys = OFF');
+    try {
+      transaction(() => {
+        if (hasEmailOwner()) return;
+        db.exec(`CREATE TABLE emails_with_owner (
+          id TEXT PRIMARY KEY, address TEXT NOT NULL, type TEXT NOT NULL,
+          discovered_at TEXT NOT NULL, document TEXT NOT NULL, owner_id TEXT NOT NULL DEFAULT '', UNIQUE(owner_id, address)
+        );
+        INSERT INTO emails_with_owner(id, address, type, discovered_at, document)
+          SELECT id, address, type, discovered_at, document FROM emails;
+        DROP TABLE emails;
+        ALTER TABLE emails_with_owner RENAME TO emails;
+        CREATE INDEX emails_discovered_at ON emails(discovered_at);`);
+      });
+    } finally { db.exec('PRAGMA foreign_keys = ON'); }
+  }
+
+  const jobOwner = "coalesce(json_extract(document, '$.ownerId'), '')";
+  const scopeValues = ownerId => ownerId === undefined ? [null, null] : [ownerId ?? '', ownerId ?? ''];
+  const jobsScope = `(? IS NULL OR ${jobOwner} = ?)`;
+  const emailsScope = '(? IS NULL OR owner_id = ?)';
+
   const hasSourceLocation = () => db.prepare('PRAGMA table_info(sources)').all().some(column => column.name === 'location');
   if (!hasSourceLocation()) transaction(() => {
     if (!hasSourceLocation()) db.exec('ALTER TABLE sources ADD COLUMN location TEXT');
@@ -65,7 +89,7 @@ export function createSqliteStore(DatabaseSync, file) {
   const savedCategory = "trim(coalesce(json_extract(emails.document, '$.category'), ''))";
   const jobCategory = "trim(coalesce(json_extract(jobs.document, '$.category'), ''))";
 
-  function emailFilter({ search = '', emailType = '', searchJobId = '', verificationStatus = '', category = '' }) {
+  function emailFilter({ search = '', emailType = '', searchJobId = '', verificationStatus = '', category = '', ownerId }) {
     const categoryKey = emailCategoryKey(category);
     const categoryMatch = `EXISTS (SELECT 1 FROM sources JOIN jobs ON jobs.id = sources.job_id
       WHERE sources.email_id = emails.id AND fold_case(${jobCategory}) = ?${searchJobId ? ' AND sources.job_id = ?' : ''})`;
@@ -73,12 +97,12 @@ export function createSqliteStore(DatabaseSync, file) {
     const categoryParams = searchJobId ? [categoryKey, searchJobId] : [categoryKey, categoryKey];
     const jobWhere = searchJobId ? 'AND emails.id IN (SELECT email_id FROM sources WHERE job_id = ?)' : '';
     return [
-      `WHERE (? = '' OR instr(address, ?) > 0) AND (? = '' OR type = ?)
+      `WHERE ${emailsScope} AND (? = '' OR instr(address, ?) > 0) AND (? = '' OR type = ?)
        ${jobWhere}
        AND (? = '' OR CASE WHEN json_extract(document, '$.verification.provider') = ?
         THEN json_extract(document, '$.verification.status') ELSE 'unverified' END = ?)
        ${categoryKey ? `AND ${categoryWhere}` : ''}`,
-      [search, search.toLowerCase(), emailType, emailType, ...(searchJobId ? [searchJobId] : []), verificationStatus, verificationProvider, verificationStatus,
+      [...scopeValues(ownerId), search, search.toLowerCase(), emailType, emailType, ...(searchJobId ? [searchJobId] : []), verificationStatus, verificationProvider, verificationStatus,
         ...(categoryKey ? categoryParams : [])]
     ];
   }
@@ -91,8 +115,8 @@ export function createSqliteStore(DatabaseSync, file) {
 
   function insertEmail(email) {
     const record = { ...email, _id: newId(), discoveredAt: now() };
-    const { changes } = db.prepare('INSERT INTO emails VALUES (?, ?, ?, ?, ?) ON CONFLICT(address) DO NOTHING')
-      .run(record._id, record.normalizedEmail, record.emailType, record.discoveredAt, JSON.stringify(record));
+    const { changes } = db.prepare('INSERT INTO emails VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(owner_id, address) DO NOTHING')
+      .run(record._id, record.normalizedEmail, record.emailType, record.discoveredAt, JSON.stringify(record), record.ownerId ?? '');
     return changes ? record._id : null;
   }
 
@@ -109,7 +133,8 @@ export function createSqliteStore(DatabaseSync, file) {
       db.prepare('INSERT INTO jobs VALUES (?, ?, ?)').run(job._id, timestamp, JSON.stringify(job));
       return job;
     },
-    getJob: id => describeSearchJob(getJob(id)),
+    getJob: (id, ownerId) => describeSearchJob(readDocument(db.prepare(`SELECT document FROM jobs WHERE id = ? AND ${visibleJobs} AND ${jobsScope}`)
+      .get(id, ...scopeValues(ownerId)))),
     getRecoveryJobs({ includePartial = true } = {}) {
       const statuses = activeJobStatuses.map(() => '?').join(', ');
       return db.prepare(`SELECT document FROM jobs WHERE ${visibleJobs} AND (json_extract(document, '$.status') IN (${statuses})
@@ -136,9 +161,9 @@ export function createSqliteStore(DatabaseSync, file) {
         return true;
       });
     },
-    removeJob(id) {
-      return db.prepare(`UPDATE jobs SET document = json_set(document, '$.removedAt', ?) WHERE id = ? AND ${visibleJobs}`)
-        .run(now(), id).changes > 0;
+    removeJob(id, ownerId) {
+      return db.prepare(`UPDATE jobs SET document = json_set(document, '$.removedAt', ?) WHERE id = ? AND ${visibleJobs} AND ${jobsScope}`)
+        .run(now(), id, ...scopeValues(ownerId)).changes > 0;
     },
     updateJob(id, { phase, resetWebsiteProgress, ...changes }) {
       return transaction(() => {
@@ -163,18 +188,18 @@ export function createSqliteStore(DatabaseSync, file) {
         saveJob(job);
       });
     },
-    listJobs({ status = '', search = '', page, limit }) {
+    listJobs({ status = '', search = '', page, limit, ownerId }) {
       const needle = search.toLowerCase();
       const statusExpression = `CASE WHEN json_extract(document, '$.status') = 'completed'
         AND coalesce(json_extract(document, '$.uniqueEmailsFound'), 0) < json_extract(document, '$.targetEmails')
         THEN 'partial' ELSE json_extract(document, '$.status') END`;
-      const where = `WHERE ${visibleJobs} AND (? = '' OR (${statusExpression}) = ?) AND
+      const where = `WHERE ${visibleJobs} AND ${jobsScope} AND (? = '' OR (${statusExpression}) = ?) AND
         (? = '' OR instr(fold_case(json_extract(document, '$.category')), ?) > 0
          OR instr(fold_case(json_extract(document, '$.country')), ?) > 0
          OR instr(fold_case(coalesce(json_extract(document, '$.state'), '')), ?) > 0
          OR instr(fold_case(json_extract(document, '$.city')), ?) > 0
          OR instr(fold_case(json_extract(document, '$.query')), ?) > 0)`;
-      const params = [status, status, needle, needle, needle, needle, needle, needle];
+      const params = [...scopeValues(ownerId), status, status, needle, needle, needle, needle, needle, needle];
       const { total } = db.prepare(`SELECT count(*) AS total FROM jobs ${where}`).get(...params);
       const jobs = db.prepare(`SELECT document FROM jobs ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
         .all(...params, limit, (page - 1) * limit).map(readDocument);
@@ -182,7 +207,7 @@ export function createSqliteStore(DatabaseSync, file) {
     },
     saveEmail(email, searchJobId) {
       transaction(() => {
-        const id = insertEmail(email) || db.prepare('SELECT id FROM emails WHERE address = ?').get(email.normalizedEmail).id;
+        const id = insertEmail(email) || db.prepare('SELECT id FROM emails WHERE owner_id = ? AND address = ?').get(email.ownerId ?? '', email.normalizedEmail).id;
         linkEmail(id, searchJobId, email);
       });
     },
@@ -213,9 +238,10 @@ export function createSqliteStore(DatabaseSync, file) {
       db.prepare(`INSERT INTO bulk_search_checkpoints(job_id, key, query_progress) VALUES (?, ?, ?)
         ON CONFLICT (job_id, key) DO UPDATE SET query_progress = excluded.query_progress`).run(searchJobId, key, JSON.stringify(queryProgress));
     },
-    listEmailCategories() {
-      const rows = db.prepare(`SELECT ${savedCategory} AS category FROM emails UNION
-        SELECT ${jobCategory} AS category FROM jobs WHERE EXISTS (SELECT 1 FROM sources WHERE sources.job_id = jobs.id)`).all();
+    listEmailCategories(ownerId) {
+      const rows = db.prepare(`SELECT ${savedCategory} AS category FROM emails WHERE ${emailsScope} UNION
+        SELECT ${jobCategory} AS category FROM jobs WHERE ${jobsScope} AND EXISTS (SELECT 1 FROM sources WHERE sources.job_id = jobs.id)`)
+        .all(...scopeValues(ownerId), ...scopeValues(ownerId));
       return uniqueEmailCategories(rows.map(row => row.category));
     },
     listEmails({ page, limit, forJob = false, ...filter }) {
@@ -236,7 +262,8 @@ export function createSqliteStore(DatabaseSync, file) {
         const categories = uniqueEmailCategories(jobId ? [source?.category || context.category] :
           [context.category, ...memberships.map(membership => membership.category)]);
         const searchLocation = source?.location ? JSON.parse(source.location) : searchLocationOf(source || context);
-        const result = { _id, email, normalizedEmail, emailType, sourceUrl: source?.url || sourceUrl, discoveredAt, categories, searchLocation };
+        const result = { _id, email, normalizedEmail, emailType, sourceUrl: source?.url || sourceUrl, discoveredAt, categories, searchLocation,
+          ...(context.ownerId && { ownerId: context.ownerId }), ...(context.ownerName && { ownerName: context.ownerName }) };
         if (verification?.provider === verificationProvider) result.verification = verification;
         if (forJob) return result;
         const searchJobIds = [...new Set(memberships.map(row => row.job_id))];
@@ -244,32 +271,34 @@ export function createSqliteStore(DatabaseSync, file) {
       });
       return { emails, total };
     },
-    getEmailsByIds(ids) {
+    getEmailTargets(ids, ownerId) {
       if (!ids.length) return [];
-      return db.prepare(`SELECT address FROM emails WHERE id IN (${ids.map(() => '?').join(',')})`).all(...ids).map(row => row.address);
+      return db.prepare(`SELECT address AS normalizedEmail, nullif(owner_id, '') AS ownerId FROM emails WHERE ${emailsScope} AND id IN (${ids.map(() => '?').join(',')})`)
+        .all(...scopeValues(ownerId), ...ids);
     },
-    getEmailVerifications(addresses) {
+    getEmailVerifications(addresses, ownerId = null) {
       if (!addresses.length) return [];
-      return db.prepare(`SELECT address, document FROM emails WHERE address IN (${addresses.map(() => '?').join(',')})`)
-        .all(...addresses).map(row => ({ address: row.address, verification: readDocument(row).verification }));
+      return db.prepare(`SELECT address, document FROM emails WHERE owner_id = ? AND address IN (${addresses.map(() => '?').join(',')})`)
+        .all(ownerId ?? '', ...addresses).map(row => ({ address: row.address, verification: readDocument(row).verification }));
     },
-    saveEmailVerifications(results) {
-      const statement = db.prepare("UPDATE emails SET document = json_set(document, '$.verification', json(?)) WHERE address = ? AND coalesce(json_extract(document, '$.verification.checkedAt'), '') <= ?");
+    saveEmailVerifications(results, ownerId = null) {
+      const statement = db.prepare("UPDATE emails SET document = json_set(document, '$.verification', json(?)) WHERE owner_id = ? AND address = ? AND coalesce(json_extract(document, '$.verification.checkedAt'), '') <= ?");
       transaction(() => {
-        for (const { address, verification } of results) statement.run(JSON.stringify(verification), address, verification.checkedAt);
+        for (const { address, verification } of results) statement.run(JSON.stringify(verification), ownerId ?? '', address, verification.checkedAt);
       });
     },
     exportEmails(filter) {
       const [where, params] = emailFilter(filter);
-      return db.prepare(`SELECT address FROM emails ${where} ORDER BY address`).all(...params).map(row => row.address);
+      return db.prepare(`SELECT DISTINCT address FROM emails ${where} ORDER BY address`).all(...params).map(row => row.address);
     },
-    deleteEmail(id) {
-      return db.prepare('DELETE FROM emails WHERE id = ?').run(id).changes > 0;
+    deleteEmail(id, ownerId) {
+      return db.prepare(`DELETE FROM emails WHERE id = ? AND ${emailsScope}`).run(id, ...scopeValues(ownerId)).changes > 0;
     },
-    stats(today) {
-      const { totalEmails, emailsToday } = db.prepare('SELECT count(*) AS totalEmails, count(CASE WHEN discovered_at >= ? THEN 1 END) AS emailsToday FROM emails').get(today.toISOString());
-      const { totalJobs } = db.prepare(`SELECT count(*) AS totalJobs FROM jobs WHERE ${visibleJobs}`).get();
-      const recentSearches = db.prepare(`SELECT document FROM jobs WHERE ${visibleJobs} ORDER BY created_at DESC LIMIT 5`).all().map(readDocument);
+    stats(today, ownerId) {
+      const scope = scopeValues(ownerId);
+      const { totalEmails, emailsToday } = db.prepare(`SELECT count(*) AS totalEmails, count(CASE WHEN discovered_at >= ? THEN 1 END) AS emailsToday FROM emails WHERE ${emailsScope}`).get(today.toISOString(), ...scope);
+      const { totalJobs } = db.prepare(`SELECT count(*) AS totalJobs FROM jobs WHERE ${visibleJobs} AND ${jobsScope}`).get(...scope);
+      const recentSearches = db.prepare(`SELECT document FROM jobs WHERE ${visibleJobs} AND ${jobsScope} ORDER BY created_at DESC LIMIT 5`).all(...scope).map(readDocument);
       return { totalEmails, totalJobs, emailsToday, recentSearches: recentSearches.map(describeSearchJob) };
     }
   };

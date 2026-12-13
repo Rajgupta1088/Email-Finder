@@ -1,6 +1,7 @@
 import * as cheerio from 'cheerio';
 import robotsParser from 'robots-parser';
 import { Worker } from 'node:worker_threads';
+import { setTimeout as delay } from 'node:timers/promises';
 import { config } from '../config.js';
 import { safeGet, resolvePublicUrl } from './safeHttp.js';
 import { logger } from '../utils/logger.js';
@@ -38,18 +39,31 @@ function temporarilyBlock(url, retryAfter) {
 const inCooldown = url => (hostCooldown.get(domainKey(url)) || 0) > Date.now();
 
 async function waitForDomain(url, delayMs = 0, signal) {
+  signal?.throwIfAborted();
   const key = domainKey(url);
   const now = Date.now();
   const scheduled = Math.max(now, domainLastRequest.get(key) || 0);
+  if (scheduled - now >= config.crawlTimeoutMs) throw new Error('The site requires a longer interval between requests');
   if (domainLastRequest.size >= 5000 && !domainLastRequest.has(key)) domainLastRequest.delete(domainLastRequest.keys().next().value);
   domainLastRequest.set(key, scheduled + Math.max(config.crawlDomainDelayMs, delayMs, 0));
-  if (scheduled > now) await new Promise((resolve, reject) => {
-    const stop = () => { clearTimeout(timer); reject(signal.reason); };
-    const timer = setTimeout(() => { signal?.removeEventListener('abort', stop); resolve(); }, scheduled - now);
-    if (signal?.aborted) stop();
-    else signal?.addEventListener('abort', stop, { once: true });
-  });
+  if (scheduled > now) await delay(scheduled - now, undefined, { signal });
   signal?.throwIfAborted();
+}
+
+function withDeadline(run, timeoutMs, signal) {
+  const controller = new AbortController();
+  const deadline = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+  deadline.throwIfAborted();
+  const timer = setTimeout(() => controller.abort(new Error('Public page request timed out')), timeoutMs);
+  let abort;
+  return new Promise((resolve, reject) => {
+    abort = () => reject(deadline.reason);
+    deadline.addEventListener('abort', abort, { once: true });
+    Promise.resolve().then(() => run(deadline)).then(resolve, reject);
+  }).finally(() => {
+    clearTimeout(timer);
+    deadline.removeEventListener('abort', abort);
+  });
 }
 
 async function getRobots(baseUrl) {
@@ -59,8 +73,10 @@ async function getRobots(baseUrl) {
   const robotsUrl = `${origin}/robots.txt`;
   const parser = (async () => {
     try {
-      await waitForDomain(robotsUrl);
-      const response = await safeGet(robotsUrl, { timeoutMs: config.crawlTimeoutMs, maxBytes: 100000, maxRedirects: config.crawlMaxRedirects });
+      const response = await withDeadline(async signal => {
+        await waitForDomain(robotsUrl, 0, signal);
+        return safeGet(robotsUrl, { timeoutMs: config.crawlTimeoutMs, maxBytes: 100000, maxRedirects: config.crawlMaxRedirects, signal });
+      }, config.crawlTimeoutMs);
       if (response.status >= 300) throw new Error('Unexpected robots.txt redirect');
       return robotsParser(robotsUrl, response.data);
     } catch (error) {
@@ -80,22 +96,24 @@ export async function fetchPublicPage(url, {
 } = {}) {
   const blocked = value => denied(value, policyPage);
   if (blocked(url) || inCooldown(url) || !allowUrl(url)) return null;
-  signal?.throwIfAborted();
-  await resolvePublicUrl(url);
-  const robots = await getRobots(url);
-  if (!robots.isAllowed(url, agent)) return null;
-  await waitForDomain(url, (robots.getCrawlDelay(agent) || 0) * 1000, signal);
-  if (inCooldown(url)) return null;
-  return safeGet(url, {
-    timeoutMs, maxBytes, maxRedirects: config.crawlMaxRedirects, binary, signal,
-    headers: { Accept: 'text/html,application/xhtml+xml,application/pdf' },
-    validateRedirect: async redirectUrl => {
-      if (blocked(redirectUrl) || inCooldown(redirectUrl) || !allowUrl(redirectUrl) || !allowRedirectRequest(redirectUrl)) throw new Error('Redirect destination is outside the permitted crawl scope');
-      const redirectRobots = await getRobots(redirectUrl);
-      if (!redirectRobots.isAllowed(redirectUrl, agent)) throw new Error('Redirect destination disallows crawling in robots.txt');
-      await waitForDomain(redirectUrl, (redirectRobots.getCrawlDelay(agent) || 0) * 1000, signal);
-    }
-  });
+  return withDeadline(async signal => {
+    await resolvePublicUrl(url);
+    signal.throwIfAborted();
+    const robots = await getRobots(url);
+    if (!robots.isAllowed(url, agent)) return null;
+    await waitForDomain(url, (robots.getCrawlDelay(agent) || 0) * 1000, signal);
+    if (inCooldown(url)) return null;
+    return safeGet(url, {
+      timeoutMs, maxBytes, maxRedirects: config.crawlMaxRedirects, binary, signal,
+      headers: { Accept: 'text/html,application/xhtml+xml,application/pdf' },
+      validateRedirect: async redirectUrl => {
+        if (blocked(redirectUrl) || inCooldown(redirectUrl) || !allowUrl(redirectUrl) || !allowRedirectRequest(redirectUrl)) throw new Error('Redirect destination is outside the permitted crawl scope');
+        const redirectRobots = await getRobots(redirectUrl);
+        if (!redirectRobots.isAllowed(redirectUrl, agent)) throw new Error('Redirect destination disallows crawling in robots.txt');
+        await waitForDomain(redirectUrl, (redirectRobots.getCrawlDelay(agent) || 0) * 1000, signal);
+      }
+    });
+  }, timeoutMs, signal);
 }
 
 async function permitsTerms($, pageUrl, fetchPage, reservePage, signal) {

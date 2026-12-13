@@ -5,15 +5,15 @@ import { verificationBatchSize, verificationProvider } from '../services/emailVe
 
 const router = Router();
 
-router.get('/', (_req, res) => {
+router.get('/', (req, res) => {
   res.json({
     success: true,
     data: {
       databaseType,
-      searchProvider: config.searchProvider,
+      searchProvider: req.user.role === 'superadmin' ? config.searchProvider : 'exa',
       verificationProvider,
       verificationBatchSize,
-      searxngUrl: config.searchProvider === 'searxng' ? config.searxngUrl : null,
+      searxngUrl: req.user.role === 'superadmin' && config.searchProvider === 'searxng' ? config.searxngUrl : null,
       searchMaxResults: config.searchMaxResults,
       searchMaxQueries: config.searchMaxQueries,
       searchMaxPagesPerQuery: config.searchMaxPagesPerQuery,

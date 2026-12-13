@@ -3,6 +3,8 @@ import mongoose from 'mongoose';
 const searchJobSchema = new mongoose.Schema({
   mode: { type: String, enum: ['category', 'formula', 'websites', 'google'] },
   googleProvider: { type: String, enum: ['serpapi'] },
+  ownerId: String,
+  ownerName: String,
   query: { type: String, required: true },
   category: { type: String, required: true, trim: true },
   country: { type: String, required() { return !['formula', 'websites', 'google'].includes(this.mode); }, default: '', trim: true },
@@ -42,5 +44,7 @@ const searchJobSchema = new mongoose.Schema({
   resumeRequestedAt: Date,
   removedAt: Date
 }, { timestamps: true, bufferCommands: false });
+
+searchJobSchema.index({ ownerId: 1, createdAt: -1 });
 
 export const SearchJob = mongoose.model('SearchJob', searchJobSchema);

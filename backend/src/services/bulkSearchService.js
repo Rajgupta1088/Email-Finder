@@ -342,6 +342,11 @@ export async function processBulkSearch(job, { store, findBatches, crawl, verify
     }
 
     let prefetchedBatch;
+    let yieldedLocation = false;
+    const savePrefetch = async () => {
+      for (const [key, progress] of pendingCheckpoints) await saveQuery(key, progress);
+      pendingCheckpoints = undefined;
+    };
     try {
       while (!signal.aborted && withinBudget()) {
         const chunk = await (prefetchedBatch ?? discoverNextBatch());
@@ -349,29 +354,41 @@ export async function processBulkSearch(job, { store, findBatches, crawl, verify
         if (prefetchedBatch) {
           prefetchedBatch = undefined;
           // The previous batch has finished crawling, so its query can now advance.
-          for (const [key, progress] of pendingCheckpoints) await saveQuery(key, progress);
-          pendingCheckpoints = undefined;
+          await savePrefetch();
           if (chunk.error) throw chunk.error;
         }
         if (chunk.done || signal.aborted) break;
         const candidates = companyWebsiteCandidates(chunk.value);
         const remaining = Math.min(job.targetEmails - found, settings.searchMaxResults - sites, settings.searchMaxCrawlPages - pages);
-        if (candidates.length && candidates.length < remaining) {
+        if (candidates.length && candidates.length < remaining && !yieldRequested && !shouldYield()) {
           pendingCheckpoints = new Map();
           prefetchedBatch = discoverNextBatch().catch(error => ({ error }));
         }
+        const sitesBeforeBatch = sites;
         let nextSite = 0;
         await runWithConcurrency(workers.slice(0, candidates.length), workers.length, async worker => {
           while (nextSite < candidates.length && !signal.aborted && withinBudget()) {
             await crawlSite(worker, candidates[nextSite++]);
           }
         });
+        if (!signal.aborted && withinBudget() && sites > sitesBeforeBatch && (yieldRequested || shouldYield())) {
+          if (prefetchedBatch) {
+            const next = await prefetchedBatch;
+            if (signal.aborted) break;
+            if (next.error) throw next.error;
+            await savePrefetch();
+          }
+          // Each finished site is checkpointed. Keep the location open for the remaining result pages.
+          yieldedLocation = true;
+          yieldRequested = true;
+          break;
+        }
       }
     } finally {
       discoveryStop.abort();
       await iterator.return?.();
     }
-    if (!signal.aborted && !providerFailed) {
+    if (!signal.aborted && !providerFailed && !yieldedLocation) {
       await store.saveBulkCheckpoint(jobId, key);
       execution.locationsCompleted += 1;
     }

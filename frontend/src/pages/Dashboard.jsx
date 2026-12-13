@@ -103,6 +103,8 @@ export default function Dashboard() {
                     const count = verifiedTarget ? job.verifiedEmailsFound : job.uniqueEmailsFound;
                     const location = job.execution?.activeLocation || job;
                     const locationLabel = [...new Set([location.city, location.state, location.country].filter(Boolean))].join(', ');
+                    const exaQuotaWarning = activeStatuses.has(job.status) && job.execution?.provider === 'exa' &&
+                      job.execution.warnings?.some(warning => /^exa search quota is exhausted\./i.test(warning));
                     return (
                       <Box className="recent-row" key={job._id}>
                         <Box className="recent-mark"><SearchRoundedIcon /></Box>
@@ -113,6 +115,9 @@ export default function Dashboard() {
                             {job.execution?.round ? `Round ${job.execution.round} · ` : ''}
                             {job.status === 'partial' && job.error ? job.error : job.progress.phase}
                             {job.execution?.providerRetryAt && ` · ${new Date(job.execution.providerRetryAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`}
+                          </Typography>}
+                          {exaQuotaWarning && <Typography variant="caption" color="warning.main" display="block">
+                            Exa returned a quota error for this search.
                           </Typography>}
                         </Box>
                         <Box className="recent-count"><Typography fontWeight={700}>{count || 0} / {job.targetEmails}</Typography><Typography variant="caption" color="text.secondary">{verifiedTarget ? 'verified' : 'emails'}</Typography></Box>

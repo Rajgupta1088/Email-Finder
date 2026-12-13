@@ -6,6 +6,31 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createSqliteStore } from '../src/services/sqliteStore.js';
 
+test('legacy SQLite emails keep their source links when owner-scoped uniqueness is installed', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'finder-owner-migration-'));
+  const file = join(directory, 'test.sqlite');
+  const legacy = new DatabaseSync(file);
+  const input = { category: 'Logistics', query: 'Logistics, India', country: 'India', city: '', targetEmails: 50 };
+  const email = { ...input, _id: 'legacy-email', email: 'sales@company.test', normalizedEmail: 'sales@company.test',
+    emailType: 'business', sourceUrl: 'https://legacy.test/', discoveredAt: '2026-01-01T00:00:00.000Z' };
+  legacy.exec(`CREATE TABLE jobs (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, document TEXT NOT NULL);
+    CREATE TABLE emails (id TEXT PRIMARY KEY, address TEXT NOT NULL UNIQUE, type TEXT NOT NULL, discovered_at TEXT NOT NULL, document TEXT NOT NULL);
+    CREATE TABLE sources (email_id TEXT NOT NULL REFERENCES emails(id) ON DELETE CASCADE,
+      job_id TEXT NOT NULL REFERENCES jobs(id), url TEXT NOT NULL, location TEXT, PRIMARY KEY(email_id, job_id, url));`);
+  legacy.prepare('INSERT INTO jobs VALUES (?, ?, ?)').run('legacy-job', email.discoveredAt, JSON.stringify({ ...input, _id: 'legacy-job', status: 'partial' }));
+  legacy.prepare('INSERT INTO emails VALUES (?, ?, ?, ?, ?)').run(email._id, email.normalizedEmail, email.emailType, email.discoveredAt, JSON.stringify(email));
+  legacy.prepare('INSERT INTO sources VALUES (?, ?, ?, ?)').run(email._id, 'legacy-job', email.sourceUrl, null);
+  legacy.close();
+
+  const store = createSqliteStore(DatabaseSync, file);
+  t.after(() => { store.close(); rmSync(file, { force: true }); rmdirSync(directory); });
+  assert.deepEqual(store.exportEmails({ searchJobId: 'legacy-job', ownerId: null }), [email.normalizedEmail]);
+  const user = store.createJob({ ...input, ownerId: 'personal-account' });
+  store.saveEmail({ ...email, ownerId: user.ownerId, sourceUrl: 'https://personal.test/' }, user._id);
+  assert.equal(store.listEmails({ ownerId: user.ownerId, page: 1, limit: 10 }).emails[0].sourceUrl, 'https://personal.test/');
+  assert.equal(store.listEmails({ page: 1, limit: 10 }).total, 2);
+});
+
 test('local storage preserves jobs and deduplicates email results across restarts', () => {
   const directory = mkdtempSync(join(tmpdir(), 'email-finder-'));
   const file = join(directory, 'test.sqlite');

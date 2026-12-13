@@ -8,11 +8,16 @@ import {
 import OpenInNewRoundedIcon from '@mui/icons-material/OpenInNewRounded';
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded';
 import { api, errorMessage } from '../api.js';
+import OwnerFilter from '../components/OwnerFilter.jsx';
+import { useAuth } from './Auth.jsx';
 
 export default function History() {
+  const { user } = useAuth();
+  const isAdmin = user.role === 'superadmin';
   const [jobs, setJobs] = useState([]);
   const [pagination, setPagination] = useState({ page: 1, pages: 1 });
   const [status, setStatus] = useState('');
+  const [owner, setOwner] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [selected, setSelected] = useState(() => new Set());
@@ -27,7 +32,8 @@ export default function History() {
     const controller = new AbortController();
     setLoading(true);
     setError('');
-    api.get('/search', { signal: controller.signal, params: { page: pagination.page, limit: 15, status: status || undefined } })
+    api.get('/search', { signal: controller.signal, params: { page: pagination.page, limit: 15, status: status || undefined,
+      ownerId: isAdmin ? owner || undefined : undefined } })
       .then(({ data }) => {
         if (controller.signal.aborted) return;
         setJobs(data.data.jobs);
@@ -37,7 +43,7 @@ export default function History() {
       .catch(err => { if (!controller.signal.aborted) setError(errorMessage(err)); })
       .finally(() => { if (!controller.signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [pagination.page, revision, status]);
+  }, [pagination.page, revision, status, isAdmin, owner]);
 
   const selectedOnPage = jobs.filter(job => selected.has(job._id)).length;
   const allOnPageSelected = jobs.length > 0 && selectedOnPage === jobs.length;
@@ -116,9 +122,12 @@ export default function History() {
   return (
     <Stack spacing={2.5}>
       <Box className="page-heading"><Box><Typography variant="h4">Search History</Typography><Typography color="text.secondary" sx={{ mt: 0.6 }}>Review your discovery jobs and their results.</Typography></Box>
+        <Stack direction={{ xs: 'column', sm: 'row' }} gap={1}>
+        {isAdmin && <OwnerFilter value={owner} onChange={value => { setOwner(value); setSelected(new Set()); setPagination(current => ({ ...current, page: 1 })); }} />}
         <Select size="small" displayEmpty value={status} onChange={event => { setSelected(new Set()); setStatus(event.target.value); setPagination(value => ({ ...value, page: 1 })); }} sx={{ minWidth: 150 }}>
           <MenuItem value="">All statuses</MenuItem>{['queued', 'searching', 'discovering', 'extracting', 'completed', 'partial', 'failed'].map(value => <MenuItem key={value} value={value}>{value}</MenuItem>)}
         </Select>
+        </Stack>
       </Box>
       {error && <Alert severity="error">{error}</Alert>}
       {notice && <Alert severity="success" onClose={() => setNotice('')}>{notice}</Alert>}
@@ -135,7 +144,7 @@ export default function History() {
               <TableCell padding="checkbox"><Checkbox checked={allOnPageSelected} indeterminate={selectedOnPage > 0 && !allOnPageSelected}
                 inputProps={{ 'aria-label': 'Select all searches on this page' }}
                 onChange={event => changeSelection(jobs.map(job => job._id), event.target.checked)} /></TableCell>
-              <TableCell>Search</TableCell><TableCell>Location</TableCell><TableCell>Target</TableCell><TableCell>Emails found</TableCell><TableCell>Status</TableCell><TableCell>Started</TableCell><TableCell />
+              <TableCell>Search</TableCell>{isAdmin && <TableCell>User</TableCell>}<TableCell>Location</TableCell><TableCell>Target</TableCell><TableCell>Emails found</TableCell><TableCell>Status</TableCell><TableCell>Started</TableCell><TableCell />
             </TableRow></TableHead>
             <TableBody>{jobs.map(job => <TableRow hover selected={selected.has(job._id)} key={job._id}>
               <TableCell padding="checkbox"><Checkbox checked={selected.has(job._id)} inputProps={{ 'aria-label': `Select ${job.category} search` }}
@@ -144,6 +153,7 @@ export default function History() {
                 <Typography fontWeight={650}>{job.category}</Typography>
                 {job.mode === 'formula' && <Typography display="block" variant="caption" color="text.secondary" sx={{ maxWidth: 320, overflowWrap: 'anywhere' }}>{job.query}</Typography>}
               </TableCell>
+              {isAdmin && <TableCell>{job.ownerName || user.email}</TableCell>}
               <TableCell>{[...new Set([job.city, job.state, job.country].filter(Boolean))].join(', ')}</TableCell>
               <TableCell>{job.targetEmails}</TableCell>
               <TableCell>{job.verificationRequired ? `${job.verifiedEmailsFound || 0} verified · ${job.uniqueEmailsFound || 0} saved` : job.uniqueEmailsFound || 0}</TableCell>

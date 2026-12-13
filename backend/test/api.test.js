@@ -71,7 +71,7 @@ test('only Super Admin can create a user and sign-out revokes access', async () 
   const userHeaders = { ...headers, cookie: session.split(';')[0] };
   const identity = await fetch(baseUrl + '/auth/me', { headers: userHeaders });
   assert.equal(identity.status, 200);
-  assert.deepEqual((await identity.json()).data, { email: 'new.operator@example.test', role: 'user' });
+  assert.deepEqual((await identity.json()).data, { email: 'new.operator@example.test', role: 'user', exaKeyConfigured: false });
   assert.equal((await fetch(baseUrl + '/auth/users', { headers: userHeaders })).status, 403);
   assert.equal((await fetch(baseUrl + '/auth/users', { method: 'POST', headers: userHeaders, body })).status, 403);
   assert.equal((await fetch(baseUrl + '/auth/logout', { method: 'POST', headers: userHeaders })).status, 200);

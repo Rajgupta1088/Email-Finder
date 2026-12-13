@@ -449,6 +449,34 @@ test('location expansion tries the next city before draining a large directory',
   assert.notEqual(locations[1], input.city);
 });
 
+test('a city expansion yields to a waiting job and resumes with its saved contacts', async t => {
+  const store = createSqliteStore(DatabaseSync, ':memory:');
+  t.after(() => store.close());
+  const criteria = { ...input, mode: 'category', country: 'India', state: 'Uttar Pradesh', city: 'Ghaziabad',
+    expandLocations: true, targetBasis: 'published', targetEmails: 2, verificationRequired: false };
+  const fixture = await provider(t, url => ({ body: { results: [{
+    url: url.searchParams.get('q').includes('Ghaziabad') ? resultA : resultB
+  }] } }));
+  Object.assign(fixture.runtime.settings, { overtureEnabled: false });
+  const job = store.createJob(criteria);
+  const options = {
+    store, settings: fixture.runtime.settings,
+    findBatches: (criteria, formula, runtime) => searchWebsiteBatches(criteria, formula, { ...runtime, ...fixture.runtime }),
+    crawl: async url => ({ emails: [{ email: `info@${new URL(url).hostname}`, sourceUrl: url }], failed: false })
+  };
+  assert.equal(await processSearchJob(job._id, { ...options, shouldYield: () => true }), true);
+  const queued = store.getJob(job._id);
+  assert.equal(queued.status, 'queued');
+  assert.equal(queued.uniqueEmailsFound, 1);
+  assert.deepEqual(queued.execution.locationsSearched.map(location => location.city), ['Ghaziabad']);
+  fixture.requests.length = 0;
+  await processSearchJob(job._id, { ...options, resume: true });
+  const finished = store.getJob(job._id);
+  assert.equal(finished.status, 'completed');
+  assert.equal(finished.uniqueEmailsFound, 2);
+  assert.ok(fixture.requests.length && fixture.requests.every(({ url }) => !url.searchParams.get('q').includes('Ghaziabad')));
+});
+
 test('scan-all expansion reserves requests for later cities', async t => {
   const criteria = { mode: 'category', country: 'India', state: 'Uttar Pradesh', city: 'Ghaziabad', webResearch: true,
     targetBasis: 'published', targetEmails: 1, expandLocations: true, scanAll: true };

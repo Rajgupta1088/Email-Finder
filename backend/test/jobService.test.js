@@ -19,6 +19,18 @@ const addresses = (sourceUrl, count, prefix) => Array.from({ length: count }, (_
   email: `${prefix}${index}@business.test`, sourceUrl
 }));
 
+test('queue recovery starts fresh requests and newer interrupted jobs before older searches', async () => {
+  const jobs = [
+    { _id: 'old', status: 'searching', createdAt: '2026-12-01', startedAt: '2026-12-01', updatedAt: '2026-12-13' },
+    { _id: 'resumed', status: 'queued', startedAt: '2026-12-01', resumeRequestedAt: '2026-12-12' },
+    { _id: 'recent', status: 'extracting', createdAt: '2026-12-11', startedAt: '2026-12-11', updatedAt: '2026-12-12' },
+    { _id: 'new', status: 'queued', startedAt: null }
+  ];
+  const recovered = [];
+  await recoverSearchJobs({ store: { getRecoveryJobs: () => jobs }, queue: id => recovered.push(id) });
+  assert.deepEqual(recovered, ['resumed', 'new', 'recent', 'old']);
+});
+
 test('regular and bulk jobs resume after a MongoDB interruption without losing saved emails', async t => {
   for (const bulk of [false, true]) {
     await t.test(bulk ? 'bulk search' : 'regular search', async t => {

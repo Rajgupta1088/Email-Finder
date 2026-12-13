@@ -1,0 +1,12 @@
+$kind: collection
+name: Personal Exa access
+description: Run with the session cookie of a regular user.
+variables:
+  base_url: 'http://127.0.0.1:4002/api'
+scripts:
+  - type: http:beforeRequest
+    language: text/javascript
+    code: |-
+      pm.request.headers.upsert({ key: "X-Finder-Request", value: "1" });
+      const cookie = pm.environment.get("finder_session_cookie");
+      if (cookie) pm.request.headers.upsert({ key: "Cookie", value: cookie });

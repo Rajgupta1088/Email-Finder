@@ -4,7 +4,14 @@ import { fileURLToPath } from 'node:url';
 
 const backendDirectory = path.dirname(fileURLToPath(import.meta.url));
 const projectDirectory = path.resolve(backendDirectory, '../..');
-dotenv.config({ path: process.env.ENV_FILE || path.join(projectDirectory, '.env') });
+const envFile = process.env.ENV_FILE || path.join(projectDirectory, '.env');
+dotenv.config({ path: envFile });
+
+export function readLocalExaEncryptionSecret() {
+  const local = {};
+  dotenv.config({ path: envFile, processEnv: local });
+  return local.EXA_KEY_ENCRYPTION_SECRET?.trim() || '';
+}
 
 const numberFromEnv = (name, fallback) => {
   const parsed = Number(process.env[name]);
@@ -24,6 +31,7 @@ export const config = {
   overtureTimeoutMs: numberFromEnv('OVERTURE_TIMEOUT_MS', 90000),
   braveSearchApiKey: process.env.BRAVE_SEARCH_API_KEY?.trim() || '',
   exaApiKey: process.env.EXA_API_KEY?.trim() || '',
+  exaKeyEncryptionSecret: process.env.EXA_KEY_ENCRYPTION_SECRET?.trim() || '',
   serpApiKey: process.env.SERPAPI_API_KEY?.trim() || '',
   serpApiFinderKey: process.env.SERPAPI_FINDER_API_KEY?.trim() || '',
   googleSearchApiKey: process.env.GOOGLE_SEARCH_API_KEY?.trim() || '',

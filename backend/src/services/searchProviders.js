@@ -93,7 +93,7 @@ export function createSearchTransport(settings = config, {
 } = {}) {
   let requests = 0;
   const provider = settings.searchProvider;
-  const key = provider === 'searxng' ? settings.searxngUrl : provider;
+  const key = settings.userExaOwnerId ? `exa:${settings.userExaOwnerId}` : provider === 'searxng' ? settings.searxngUrl : provider;
   const state = schedule.get(key) || { nextAt: 0, cooldownUntil: 0, quotaUntil: 0 };
   schedule.set(key, state);
   return async (url, options, decode = value => value) => {

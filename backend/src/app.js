@@ -14,7 +14,7 @@ import { createKeepAliveRoutes, keepAliveReport } from './keepalive/routes.js';
 import { config } from './config.js';
 import { logger } from './utils/logger.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
-import { authRoutes, protectWrites, requireUser } from './services/auth.js';
+import { authRoutes, protectWrites, requireAdmin, requireUser } from './services/auth.js';
 
 export const app = express();
 
@@ -31,7 +31,7 @@ app.use('/api', protectWrites);
 app.use('/api/auth', authRoutes);
 app.use('/api', requireUser);
 app.use('/api/search', searchRoutes);
-app.use('/api/places', placesRoutes);
+app.use('/api/places', requireAdmin, placesRoutes);
 app.use('/api/emails', emailRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/settings', settingsRoutes);

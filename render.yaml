@@ -21,6 +21,8 @@ services:
         sync: false
       - key: SUPER_ADMIN_PASSWORD
         sync: false
+      - key: EXA_KEY_ENCRYPTION_SECRET
+        sync: false
       - key: SEARCH_PROVIDER
         value: wikidata
       - key: JOB_CONCURRENCY

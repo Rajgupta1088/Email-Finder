@@ -9,6 +9,8 @@ import ContentCopyRoundedIcon from '@mui/icons-material/ContentCopyRounded';
 import DownloadRoundedIcon from '@mui/icons-material/DownloadRounded';
 import DeleteOutlineRoundedIcon from '@mui/icons-material/DeleteOutlineRounded';
 import { api, errorMessage } from '../api.js';
+import OwnerFilter from '../components/OwnerFilter.jsx';
+import { useAuth } from './Auth.jsx';
 
 const verificationLabels = {
   verified: ['Verified', 'success'], invalid: ['Invalid', 'error'], catch_all: ['Catch-all', 'warning'],
@@ -18,6 +20,8 @@ const emailPageSizes = [10, 25, 100, 200, 500, 1000];
 const deletionBatchSize = 25;
 
 export default function EmailResults() {
+  const { user } = useAuth();
+  const isAdmin = user.role === 'superadmin';
   const { jobId } = useParams();
   const [searchParams] = useSearchParams();
   const searchJobId = jobId || searchParams.get('jobId') || '';
@@ -27,6 +31,7 @@ export default function EmailResults() {
   const [search, setSearch] = useState('');
   const [categories, setCategories] = useState([]);
   const [category, setCategory] = useState('');
+  const [owner, setOwner] = useState('');
   const [emailType, setEmailType] = useState('');
   const [verificationStatus, setVerificationStatus] = useState('');
   const [verificationBatchSize, setVerificationBatchSize] = useState(8);
@@ -37,6 +42,7 @@ export default function EmailResults() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const activeCategory = searchJobId ? '' : category;
+  const ownerId = isAdmin && !searchJobId ? owner || undefined : undefined;
   const processing = verifying || deleting;
 
   const refresh = useCallback(async signal => {
@@ -45,7 +51,7 @@ export default function EmailResults() {
     try {
       const { data } = await api.get('/emails', { signal, params: {
         page: pagination.page, limit: pageSize, search: search || undefined, searchJobId: searchJobId || undefined,
-        category: activeCategory || undefined, emailType: emailType || undefined, verificationStatus: verificationStatus || undefined
+        category: activeCategory || undefined, ownerId, emailType: emailType || undefined, verificationStatus: verificationStatus || undefined
       } });
       if (signal?.aborted) return;
       setEmails(data.data.emails);
@@ -57,12 +63,12 @@ export default function EmailResults() {
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
-  }, [activeCategory, emailType, pageSize, pagination.page, search, searchJobId, verificationStatus]);
+  }, [activeCategory, emailType, ownerId, pageSize, pagination.page, search, searchJobId, verificationStatus]);
 
   const refreshCategories = useCallback(async signal => {
-    const { data } = await api.get('/emails/categories', { signal });
+    const { data } = await api.get('/emails/categories', { signal, params: { ownerId } });
     if (!signal?.aborted) setCategories(data.data.categories);
-  }, []);
+  }, [ownerId]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -107,7 +113,7 @@ export default function EmailResults() {
     try {
       const path = searchJobId ? `/search/${searchJobId}/emails` : '/emails';
       const params = { page: 1, limit: 500, search: search || undefined, category: activeCategory || undefined,
-        emailType: emailType || undefined, verificationStatus: 'verified' };
+        emailType: emailType || undefined, ownerId, verificationStatus: 'verified' };
       const first = await api.get(path, { params });
       const all = first.data.data.emails;
       const pages = first.data.data.pagination.pages;
@@ -119,8 +125,9 @@ export default function EmailResults() {
         setNotice('No verified emails match these filters.');
         return;
       }
-      await navigator.clipboard.writeText(all.map(item => item.email).join('\n'));
-      setNotice(`${all.length} emails copied.`);
+      const addresses = [...new Set(all.map(item => item.email))];
+      await navigator.clipboard.writeText(addresses.join('\n'));
+      setNotice(`${addresses.length} emails copied.`);
     } catch (err) {
       setError(err.name === 'NotAllowedError' ? 'Clipboard access was denied by your browser.' : errorMessage(err));
     }
@@ -129,7 +136,7 @@ export default function EmailResults() {
   const download = async (format, status = 'verified') => {
     try {
       const params = { format, search: search || undefined, category: activeCategory || undefined, emailType: emailType || undefined,
-        searchJobId: searchJobId || undefined, verificationStatus: status };
+        searchJobId: searchJobId || undefined, ownerId, verificationStatus: status };
       const response = await api.get('/emails/export', { params, responseType: 'blob' });
       const url = URL.createObjectURL(response.data);
       const link = document.createElement('a');
@@ -201,6 +208,12 @@ export default function EmailResults() {
       <Card className="panel-card"><CardContent>
         <Box className="result-toolbar">
           <TextField size="small" value={search} disabled={processing} onChange={event => { setSearch(event.target.value); setPagination(value => ({ ...value, page: 1 })); }} placeholder="Filter email addresses" />
+          {isAdmin && !searchJobId && <OwnerFilter value={owner} disabled={processing} onChange={value => {
+            setOwner(value);
+            setCategory('');
+            setSelected([]);
+            setPagination(current => ({ ...current, page: 1 }));
+          }} />}
           {!searchJobId && <FormControl size="small" sx={{ minWidth: 180 }} disabled={processing}>
             <InputLabel id="email-category-label">Category</InputLabel>
             <Select labelId="email-category-label" label="Category" value={category}
@@ -217,7 +230,7 @@ export default function EmailResults() {
               {Object.entries(verificationLabels).map(([status, [label]]) => <MenuItem key={status} value={status}>{label}</MenuItem>)}
             </Select>
           </FormControl>
-          <Typography variant="body2" color="text.secondary" sx={{ ml: 'auto' }}>{pagination.total.toLocaleString()} unique emails</Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ ml: 'auto' }}>{pagination.total.toLocaleString()} {isAdmin && !ownerId && !searchJobId ? 'email records' : 'unique emails'}</Typography>
         </Box>
         <Box className="selection-actions">
           <Typography variant="body2" color="text.secondary">{selected.length} selected</Typography>
@@ -228,7 +241,7 @@ export default function EmailResults() {
         </Box>
         {loading ? <Box className="center-state"><CircularProgress /></Box> : emails.length ? <TableContainer>
           <Table className="email-table">
-            <TableHead><TableRow><TableCell padding="checkbox"><Checkbox checked={allOnPageSelected} indeterminate={selected.length > 0 && !allOnPageSelected} onChange={toggleAll} /></TableCell><TableCell>Email address</TableCell><TableCell>Category</TableCell><TableCell>Verification</TableCell><TableCell>Source</TableCell></TableRow></TableHead>
+            <TableHead><TableRow><TableCell padding="checkbox"><Checkbox checked={allOnPageSelected} indeterminate={selected.length > 0 && !allOnPageSelected} onChange={toggleAll} /></TableCell><TableCell>Email address</TableCell>{isAdmin && <TableCell>User</TableCell>}<TableCell>Category</TableCell><TableCell>Verification</TableCell><TableCell>Source</TableCell></TableRow></TableHead>
             <TableBody>
               {emails.map(item => {
                 const labels = item.categories?.length ? item.categories : [item.category || 'Uncategorized'];
@@ -239,6 +252,7 @@ export default function EmailResults() {
                 return <TableRow hover key={item._id} onClick={() => toggle(item._id)} className="email-row">
                   <TableCell padding="checkbox"><Checkbox checked={selectedIds.has(item._id)} onClick={event => event.stopPropagation()} /></TableCell>
                   <TableCell><a className="email-link" href={`mailto:${item.email}`} onClick={event => event.stopPropagation()}>{item.email}</a></TableCell>
+                  {isAdmin && <TableCell>{item.ownerName || user.email}</TableCell>}
                   <TableCell className="email-category-cell">{categoryLabel}</TableCell>
                   <TableCell><Chip size="small" label={label} color={color} />
                     {verification?.domainValidated && <Typography variant="caption" color="text.secondary" display="block">Mail routing found</Typography>}

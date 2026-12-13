@@ -71,6 +71,7 @@ function keylessSearch(query, get) {
 }
 
 export async function exaSearchPage(query, get, settings) {
+  if (settings.userExaOnly && !settings.exaApiKey) throw new SearchProviderError('PROVIDER_AUTH', 'A personal Exa API key is required.');
   const websites = settings.exaApiKey ? await authenticatedSearch(query, get, settings.exaApiKey) : await keylessSearch(query, get);
   return { websites, next: null, resultCount: websites.length };
 }
