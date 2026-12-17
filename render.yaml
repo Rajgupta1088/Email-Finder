@@ -28,4 +28,4 @@ services:
       - key: JOB_CONCURRENCY
         value: "1"
       - key: BULK_SEARCH_WORKERS
-        value: "3"
+        value: "2"

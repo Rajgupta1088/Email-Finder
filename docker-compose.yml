@@ -8,7 +8,9 @@ services:
       - mongo_data:/data/db
     healthcheck:
       test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
-      interval: 10s
+      interval: 60s
+      start_period: 30s
+      start_interval: 5s
       timeout: 5s
       retries: 5
 
@@ -39,14 +41,14 @@ services:
       SEARXNG_URL: http://searxng:8080
       SEARXNG_TIMEOUT_MS: ${SEARXNG_TIMEOUT_MS:-12000}
       SEARCH_MAX_RESULTS: ${SEARCH_MAX_RESULTS:-1000}
-      CRAWL_CONCURRENCY: ${CRAWL_CONCURRENCY:-3}
+      CRAWL_CONCURRENCY: ${CRAWL_CONCURRENCY:-2}
       CRAWL_TIMEOUT_MS: ${CRAWL_TIMEOUT_MS:-10000}
       CRAWL_MAX_PAGE_BYTES: ${CRAWL_MAX_PAGE_BYTES:-1500000}
       CRAWL_MAX_PAGES_PER_DOMAIN: ${CRAWL_MAX_PAGES_PER_DOMAIN:-5}
       CRAWL_DOMAIN_DELAY_MS: ${CRAWL_DOMAIN_DELAY_MS:-1000}
       CRAWL_MAX_REDIRECTS: ${CRAWL_MAX_REDIRECTS:-4}
       JOB_MAX_RUNTIME_MS: ${JOB_MAX_RUNTIME_MS:-900000}
-      BULK_SEARCH_WORKERS: ${BULK_SEARCH_WORKERS:-20}
+      BULK_SEARCH_WORKERS: ${BULK_SEARCH_WORKERS:-2}
     ports:
       - "4000:4000"
     depends_on:

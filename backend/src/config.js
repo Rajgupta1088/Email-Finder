@@ -52,13 +52,13 @@ export const config = {
   searchSynonyms: process.env.SEARCH_SYNONYMS_JSON || '{}',
   crawlDeniedHosts: (process.env.CRAWL_DENIED_HOSTS || '').split(',').map(value => value.trim().toLowerCase()).filter(Boolean),
   crawlMaxPdfPages: numberFromEnv('CRAWL_MAX_PDF_PAGES', 8),
-  crawlConcurrency: numberFromEnv('CRAWL_CONCURRENCY', 3),
+  crawlConcurrency: numberFromEnv('CRAWL_CONCURRENCY', 2),
   crawlTimeoutMs: numberFromEnv('CRAWL_TIMEOUT_MS', 10000),
   crawlMaxPageBytes: numberFromEnv('CRAWL_MAX_PAGE_BYTES', 1500000),
   crawlMaxPagesPerDomain: numberFromEnv('CRAWL_MAX_PAGES_PER_DOMAIN', 5),
   crawlDomainDelayMs: nonNegativeInteger('CRAWL_DOMAIN_DELAY_MS', 1000),
   crawlMaxRedirects: numberFromEnv('CRAWL_MAX_REDIRECTS', 4),
   jobMaxRuntimeMs: numberFromEnv('JOB_MAX_RUNTIME_MS', 900000),
-  jobConcurrency: Math.min(4, numberFromEnv('JOB_CONCURRENCY', 2)),
-  bulkSearchWorkers: Math.min(50, numberFromEnv('BULK_SEARCH_WORKERS', 20))
+  jobConcurrency: Math.min(4, numberFromEnv('JOB_CONCURRENCY', 1)),
+  bulkSearchWorkers: Math.min(50, numberFromEnv('BULK_SEARCH_WORKERS', 2))
 };

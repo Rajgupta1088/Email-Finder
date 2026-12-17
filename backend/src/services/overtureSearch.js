@@ -1,5 +1,3 @@
-import { asyncBufferFromUrl, parquetMetadataAsync, parquetReadObjects } from 'hyparquet';
-import { compressors } from 'hyparquet-compressors';
 import { matchSearchCity } from './searchLocations.js';
 import { logger } from '../utils/logger.js';
 
@@ -148,6 +146,8 @@ function placeRanges(metadata, [west, south, east, north]) {
 }
 
 async function readPlaces(url, location, patterns, limit, signal) {
+  const [{ asyncBufferFromUrl, parquetMetadataAsync, parquetReadObjects }, { compressors }] =
+    await Promise.all([import('hyparquet'), import('hyparquet-compressors')]);
   const file = await asyncBufferFromUrl({ url, requestInit: { signal, redirect: 'error' }, fetch: async (input, options) => {
     const response = await fetch(input, { ...options, signal: AbortSignal.any([signal, AbortSignal.timeout(20000)]) });
     if (new Headers(options.headers).has('Range') && response.status !== 206) {

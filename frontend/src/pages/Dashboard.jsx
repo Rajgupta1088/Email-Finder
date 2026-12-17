@@ -27,7 +27,10 @@ export default function Dashboard() {
     const controller = new AbortController();
     let timer;
     let activeSearch = false;
+    let pending = false;
     const load = async () => {
+      if (document.hidden || pending) return;
+      pending = true;
       try {
         const { data } = await api.get('/dashboard/stats', { signal: controller.signal });
         if (controller.signal.aborted) return;
@@ -37,14 +40,21 @@ export default function Dashboard() {
       } catch (err) {
         if (!controller.signal.aborted) setError(errorMessage(err));
       } finally {
+        pending = false;
         if (!controller.signal.aborted) {
           setLoading(false);
-          if (activeSearch) timer = window.setTimeout(load, 3000);
+          if (activeSearch && !document.hidden) timer = window.setTimeout(load, 3000);
         }
       }
     };
+    const onVisibility = () => {
+      window.clearTimeout(timer);
+      if (!document.hidden) void load();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
     load();
     return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
       controller.abort();
       window.clearTimeout(timer);
     };

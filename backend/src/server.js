@@ -6,7 +6,7 @@ import { logger } from './utils/logger.js';
 import { drainEmailVerification } from './services/emailVerification.js';
 import { startSearchQueue, stopSearchQueue } from './services/jobService.js';
 import { startRenderWorker } from './services/renderWorker.js';
-import { connectDatabase, databaseType, disconnectDatabase, getStore, isMongoConnectionError } from './services/store.js';
+import { connectDatabase, databaseReady, databaseType, disconnectDatabase, getStore, isMongoConnectionError } from './services/store.js';
 import { stopKeepAlive } from './keepalive/routes.js';
 import { seedRenderTarget } from './keepalive/configuration.js';
 
@@ -21,7 +21,13 @@ let retryStartup = false;
 
 async function initializeServices() {
   startupStage = 'database connection';
-  await connectDatabase();
+  try {
+    await connectDatabase();
+  } finally {
+    if (databaseType === 'mongodb' && databaseReady()) logger.info('MongoDB connected');
+    else if (databaseType === 'mongodb') logger.warn('MongoDB not connected');
+    else logger.info('MongoDB not connected (URI not configured)');
+  }
   startupStage = 'authentication initialization';
   await initializeAuth();
   if (config.onRender) {

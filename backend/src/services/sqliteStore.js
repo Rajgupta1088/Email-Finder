@@ -73,6 +73,10 @@ export function createSqliteStore(DatabaseSync, file) {
   }
 
   const jobOwner = "coalesce(json_extract(document, '$.ownerId'), '')";
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS emails_owner_date ON emails(owner_id, discovered_at);
+    CREATE INDEX IF NOT EXISTS jobs_visible_owner_date ON jobs(${jobOwner}, created_at) WHERE ${visibleJobs};
+  `);
   const scopeValues = ownerId => ownerId === undefined ? [null, null] : [ownerId ?? '', ownerId ?? ''];
   const jobsScope = `(? IS NULL OR ${jobOwner} = ?)`;
   const emailsScope = '(? IS NULL OR owner_id = ?)';
@@ -295,10 +299,13 @@ export function createSqliteStore(DatabaseSync, file) {
       return db.prepare(`DELETE FROM emails WHERE id = ? AND ${emailsScope}`).run(id, ...scopeValues(ownerId)).changes > 0;
     },
     stats(today, ownerId) {
-      const scope = scopeValues(ownerId);
-      const { totalEmails, emailsToday } = db.prepare(`SELECT count(*) AS totalEmails, count(CASE WHEN discovered_at >= ? THEN 1 END) AS emailsToday FROM emails WHERE ${emailsScope}`).get(today.toISOString(), ...scope);
-      const { totalJobs } = db.prepare(`SELECT count(*) AS totalJobs FROM jobs WHERE ${visibleJobs} AND ${jobsScope}`).get(...scope);
-      const recentSearches = db.prepare(`SELECT document FROM jobs WHERE ${visibleJobs} AND ${jobsScope} ORDER BY created_at DESC LIMIT 5`).all(...scope).map(readDocument);
+      const scope = ownerId === undefined ? [] : [ownerId ?? ''];
+      const emails = scope.length ? 'WHERE owner_id = ?' : '';
+      const jobs = scope.length ? `${visibleJobs} AND ${jobOwner} = ?` : visibleJobs;
+      const { totalEmails } = db.prepare(`SELECT count(*) AS totalEmails FROM emails ${emails}`).get(...scope);
+      const { emailsToday } = db.prepare(`SELECT count(*) AS emailsToday FROM emails WHERE discovered_at >= ? ${scope.length ? 'AND owner_id = ?' : ''}`).get(today.toISOString(), ...scope);
+      const { totalJobs } = db.prepare(`SELECT count(*) AS totalJobs FROM jobs WHERE ${jobs}`).get(...scope);
+      const recentSearches = db.prepare(`SELECT document FROM jobs WHERE ${jobs} ORDER BY created_at DESC LIMIT 5`).all(...scope).map(readDocument);
       return { totalEmails, totalJobs, emailsToday, recentSearches: recentSearches.map(describeSearchJob) };
     }
   };

@@ -33,7 +33,7 @@ const discoverInWorker = limitConcurrency(Math.min(4, Math.max(1,
 const retryableProviderErrors = new Set(['PROVIDER_RATE_LIMIT', 'PROVIDER_NETWORK']);
 const providerRetryLimit = 3;
 const firstRetryDelayMs = 60_000;
-const concurrentContactWrites = 8;
+const concurrentContactWrites = Math.min(8, config.bulkSearchWorkers);
 
 function locationsFor(job) {
   const locations = planSearchLocations(job, job.expandLocations ? Number.MAX_SAFE_INTEGER : 1);

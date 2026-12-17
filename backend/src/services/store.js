@@ -19,7 +19,7 @@ export const databaseType = config.mongoUri ? 'mongodb' : 'sqlite';
 
 export async function connectDatabase() {
   if (config.mongoUri) {
-    await mongoose.connect(config.mongoUri, { serverSelectionTimeoutMS: 5000 });
+    await mongoose.connect(config.mongoUri, { serverSelectionTimeoutMS: 5000, maxPoolSize: 8, maxIdleTimeMS: 60000 });
     await Email.createIndexes();
     const indexes = await Email.listIndexes();
     for (const { name, key, unique } of indexes) {

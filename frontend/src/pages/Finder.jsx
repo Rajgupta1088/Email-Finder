@@ -21,7 +21,7 @@ const targets = [50, 100, 250, 500, 1000];
 const maxCategoryTarget = 20000;
 const maxWebsiteUrls = 50;
 const previewLimit = 5;
-const jobPollInterval = 750;
+const jobPollInterval = 2500;
 const terminalStatuses = ['completed', 'partial', 'failed'];
 const countries = [
   'Australia', 'Brazil', 'Canada', 'France', 'Germany', 'India', 'Ireland', 'Italy',
@@ -112,7 +112,11 @@ export default function Finder() {
     let timer;
     const poll = async () => {
       timer = undefined;
-      let interval = document.hidden ? 5000 : jobPollInterval;
+      if (document.hidden) {
+        timer = null;
+        return;
+      }
+      let interval = jobPollInterval;
       try {
         const { data } = await api.get(`/search/${jobId}`, { signal: controller.signal });
         if (controller.signal.aborted) return;
@@ -128,12 +132,12 @@ export default function Finder() {
       timer = window.setTimeout(poll, interval);
     };
     const refreshOnReturn = () => {
-      if (document.hidden || timer === undefined) return;
+      if (timer === undefined) return;
       window.clearTimeout(timer);
-      void poll();
+      if (!document.hidden) void poll();
     };
     document.addEventListener('visibilitychange', refreshOnReturn);
-    void poll();
+    timer = window.setTimeout(poll, 0);
     return () => {
       controller.abort();
       window.clearTimeout(timer);

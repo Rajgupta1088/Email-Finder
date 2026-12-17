@@ -3,7 +3,6 @@ import { config } from '../config.js';
 import { buildSearchPlan } from './searchPlan.js';
 import { directWebsiteForFormula } from './searchFormula.js';
 import { googleSearchPage, googleSearchTransportSettings, requireGoogleSearch } from './googleSearch.js';
-import { exaSearchPage } from './exaSearch.js';
 import { checkWikidata, wikidataPage } from './wikidataSearch.js';
 import { freightDirectorySupports, findFreightWebsites } from './freightDirectory.js';
 import { fintechDirectorySupports, findFintechWebsites } from './fintechDirectory.js';
@@ -49,8 +48,10 @@ async function searchPage(query, index, cursor, get, settings) {
       return wikidataPage(query, cursor, get);
     case 'google':
       return googleSearchPage(query, cursor, get, settings);
-    case 'exa':
+    case 'exa': {
+      const { exaSearchPage } = await import('./exaSearch.js');
       return exaSearchPage(query, get, settings);
+    }
     case 'brave': {
       const data = await get(braveEndpoint, {
         params: { q: query, count: 20, offset: index, result_filter: 'web', safe_search: 'moderate', spellcheck: false },

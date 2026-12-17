@@ -1,9 +1,8 @@
 import { readFileSync } from 'node:fs';
-import cities from 'all-the-cities';
+import { countryCities } from './countryCities.js';
 import { countryCode } from './countryRegions.js';
 
 const statesByCountry = new Map();
-const citiesByCountry = new Map();
 const localityAliases = [
   ['mumbai', 'bombay', 'greater mumbai'], ['bengaluru', 'bangalore'], ['kolkata', 'calcutta'],
   ['chennai', 'madras'], ['pune', 'poona'], ['gurugram', 'gurgaon'], ['moscow', 'moskva', 'москва'],
@@ -26,12 +25,6 @@ for (const line of adminFile.trim().split(/\r?\n/)) {
   if (!statesByCountry.has(country)) statesByCountry.set(country, new Map());
   statesByCountry.get(country).set(code, { code, name, asciiName });
 }
-for (const city of cities) {
-  if (!citiesByCountry.has(city.country)) citiesByCountry.set(city.country, []);
-  citiesByCountry.get(city.country).push(city);
-}
-for (const records of citiesByCountry.values()) records.sort((a, b) => b.population - a.population || a.name.localeCompare(b.name));
-
 function findState(code, name) {
   const states = statesByCountry.get(code);
   const key = locationKey(name);
@@ -47,7 +40,7 @@ export function matchSearchCity({ country, state, city }) {
   if (!code || !locality) return null;
   const region = findState(code, state);
   if (state?.trim() && !region) return null;
-  const records = citiesByCountry.get(code) || [];
+  const records = countryCities(code);
   const localities = localityAliases.find(group => group.includes(locality)) || [locality];
   const matching = record => !region || record.adminCode === region.code;
   const match = records.find(record => matching(record) && locationKey(record.name) === locality) ||
@@ -58,7 +51,7 @@ export function matchSearchCity({ country, state, city }) {
 export function searchLocationOptions(country, state) {
   const code = countryCode(country?.trim() || '')?.toUpperCase();
   const region = findState(code, state);
-  const records = state && !region ? [] : (citiesByCountry.get(code) || []);
+  const records = state && !region ? [] : (countryCities(code));
   return {
     states: [...(statesByCountry.get(code)?.values() || [])].map(({ name }) => name).sort((a, b) => a.localeCompare(b)),
     cities: [...new Set(records.filter(city => !region || city.adminCode === region.code).slice(0, 250).map(cityLabel))]
@@ -74,7 +67,7 @@ function distance(origin, candidate) {
 
 export function planSearchLocations({ country = '', state = '', city = '' }, limit, excluded = new Set()) {
   const code = countryCode(country.trim())?.toUpperCase();
-  const records = citiesByCountry.get(code) || [];
+  const records = countryCities(code);
   const states = statesByCountry.get(code) || new Map();
   const matched = matchSearchCity({ country, state, city })?.match;
   const region = findState(code, state) || states.get(matched?.adminCode);

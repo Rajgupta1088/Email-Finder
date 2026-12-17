@@ -42,6 +42,7 @@ const webIndex = join(webBuild, 'index.html');
 export const servesFrontend = config.nodeEnv === 'production' && existsSync(webIndex);
 if (servesFrontend) {
   app.use('/api', notFoundHandler);
+  app.use('/assets', express.static(join(webBuild, 'assets'), { immutable: true, maxAge: '1y', index: false, redirect: false }));
   app.use(express.static(webBuild, { index: false, redirect: false }));
   app.get('*', (req, res, next) => {
     if (extname(req.path) || !req.accepts('html')) return next();

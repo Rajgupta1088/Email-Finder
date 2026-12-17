@@ -74,7 +74,8 @@ test('a 20,000-email job uses 200 batches, crawls in parallel, and caps globally
     }
   });
   const finished = store.getJob(job._id);
-  assert.equal(peak, 4);
+  // Per-job parallelism is bounded by the process-wide worker budget.
+  assert.equal(peak, Math.min(4, config.bulkSearchWorkers));
   assert.equal(finished.status, 'completed');
   assert.deepEqual(finished.bulk, { batchSize: 100, planned: 200, completed: 200, running: 0, queued: 0, incomplete: 0 });
   assert.ok(crawled.size > 200 && crawled.size < sites.length);
@@ -170,7 +171,7 @@ test('the last bulk batch uses parallel crawls and saves only the remaining emai
       return { emails: Array.from({ length: 5 }, (_, index) => contact(`team${index}@${host}`, url)) };
     }
   });
-  assert.equal(peakWrites, 3);
+  assert.equal(peakWrites, Math.min(3, config.bulkSearchWorkers));
   assert.equal(store.getJob(job._id).status, 'completed');
   assert.equal(store.exportEmails({ searchJobId: job._id }).length, 1001);
 });
